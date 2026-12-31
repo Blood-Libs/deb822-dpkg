@@ -1,0 +1,633 @@
+/// Debian Policy Manual §7.1 package relationship parser and evaluator
+/// (`Depends`, `Pre-Depends`, `Recommends`, `Suggests`, `Enhances`, `Breaks`,
+/// `Conflicts`, `Replaces`, `Provides`, `Build-Depends`, `Build-Conflicts`).
+///
+/// Supports comma-separated dependency groups, `|` alternatives, `:arch`
+/// multi-arch qualifiers, version constraints (`<<`, `<=`, `=`, `>=`, `>>`)
+/// evaluated with exact `dpkg` version comparison (`cmp_version_views`),
+/// architecture restrictions (`[linux-any !i386]`), and build profile
+/// restriction formulas (`<!nocheck !nodoc> <cross>`).
+namespace deb822_dpkg
+
+/// Version relationship operator per Debian Policy Manual §7.1.
+@derive(Copy, Eq, Show)
+pub enum VersionOp {
+    /// Strictly earlier (`<<`).
+    Lt
+    /// Earlier or equal (`<=`).
+    Le
+    /// Exactly equal (`=`).
+    Eq
+    /// Later or equal (`>=`).
+    Ge
+    /// Strictly later (`>>`).
+    Gt
+}
+
+/// Canonical Debian syntax for `op`.
+@inline
+pub fn VersionOp.as_str(op: VersionOp) -> str {
+    match op {
+        .Lt => "<<",
+        .Le => "<=",
+        .Eq => "=",
+        .Ge => ">=",
+        .Gt => ">>",
+    }
+}
+
+/// Evaluate whether `ord` (`cmp(installed, required)`) satisfies `op`.
+@inline(always)
+pub fn VersionOp.matches_ordering(op: VersionOp, ord: Ordering) -> bool {
+    match op {
+        .Lt => ord == .Less,
+        .Le => ord != .Greater,
+        .Eq => ord == .Equal,
+        .Ge => ord != .Less,
+        .Gt => ord == .Greater,
+    }
+}
+
+/// Zero-allocation version constraint view `(op version)` referencing a source buffer.
+@derive(Copy, Eq, Show)
+pub struct VersionConstraintView {
+    pub op: VersionOp
+    pub version: DebVersionView
+}
+
+/// Check whether `installed` (referencing `inst_buf`) satisfies `c` (referencing
+/// `c_buf`) using exact `dpkg` ordering with **0 heap allocations**.
+@inline
+pub fn VersionConstraintView.satisfied_by(
+    c: VersionConstraintView,
+    installed: DebVersionView,
+    inst_buf: [u8],
+    c_buf: [u8],
+) -> bool {
+    let ord: Ordering = cmp_version_views(installed, inst_buf, c.version, c_buf)
+    c.op.matches_ordering(ord)
+}
+
+/// Owned version constraint `(op version)` in a package relationship.
+@derive(Eq, Show)
+pub struct VersionConstraint {
+    pub op: VersionOp
+    pub version: DebVersion
+}
+
+/// Evaluate whether `installed` satisfies `c` using exact `dpkg` version ordering.
+@inline
+pub fn VersionConstraint.satisfied_by(c: VersionConstraint, installed: DebVersion) -> bool {
+    let ord: Ordering = installed.cmp(c.version)
+    c.op.matches_ordering(ord)
+}
+
+/// Evaluate whether a zero-alloc `installed` view (from `data`) satisfies `c`.
+@inline
+pub fn VersionConstraint.satisfied_by_view(
+    c: VersionConstraint,
+    installed: DebVersionView,
+    data: [u8],
+) -> bool {
+    let c_view: DebVersionView = DebVersionView {
+        epoch: c.version.epoch,
+        upstream: Span.new(0u64, c.version.upstream.len()),
+        revision: if c.version.revision is .Some(r) {
+            .Some(Span.new(0u64, r.len()))
+        } else {
+            .None
+        },
+    }
+    let ae: u32 = installed.epoch_or_zero()
+    let be: u32 = c_view.epoch_or_zero()
+    let ord: Ordering = if ae < be {
+        .Less
+    } else if ae > be {
+        .Greater
+    } else {
+        let up_ord: Ordering = verrevcmp_bytes(installed.upstream.slice(data), c.version.upstream)
+        if up_ord != .Equal {
+            up_ord
+        } else {
+            let a_rev: [u8] = if installed.revision is .Some(ra) { ra.slice(data) } else { [] }
+            let b_rev: [u8] = if c.version.revision is .Some(rb) { rb } else { [] }
+            verrevcmp_bytes(a_rev, b_rev)
+        }
+    }
+    c.op.matches_ordering(ord)
+}
+
+/// Format `c` as `"op version"` (e.g. `">= 2.36"`).
+pub fn VersionConstraint.to_str(c: VersionConstraint) -> str {
+    let op_s: str = c.op.as_str()
+    let ver_s: str = c.version.to_str()
+    "$op_s $ver_s"
+}
+
+/// Single architecture entry inside `[arch1 !arch2 ...]` (Debian Policy §7.1).
+@derive(Eq, Show)
+pub struct ArchRestriction {
+    pub negated: bool
+    pub arch: str
+}
+
+/// Single build profile term inside `<term1 !term2 ...>` (Debian Build Profiles spec).
+@derive(Eq, Show)
+pub struct BuildProfileTerm {
+    pub negated: bool
+    pub profile: str
+}
+
+/// Conjunction of build profile terms enclosed in `<...>`.
+/// Multiple groups on a single [[Relation]] are OR'd (disjunctive normal form).
+@derive(Eq, Show)
+pub struct BuildProfileGroup {
+    pub terms: Vec<BuildProfileTerm>
+}
+
+/// Evaluate whether `group` holds given active profile names `active`.
+pub fn BuildProfileGroup.satisfied_by(group: BuildProfileGroup, active: [str]) -> bool {
+    let i: u64 = 0u64
+    while i < group.terms.len() {
+        let term: view BuildProfileTerm = group.terms[i]
+        let found: bool = false
+        let j: u64 = 0u64
+        while j < active.len() {
+            if active[j] == term.profile {
+                found = true
+                break
+            }
+            j += 1u64
+        }
+        let ok: bool = if term.negated { !found } else { found }
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// A single package relation atom:
+/// `package[:archqual] [(op version)] [[arch ...]] [<profile ...> ...]`
+@derive(Eq, Show)
+pub struct Relation {
+    pub package: str
+    pub arch_qual: Option<str>
+    pub version: Option<VersionConstraint>
+    pub architectures: Vec<ArchRestriction>
+    pub build_profiles: Vec<BuildProfileGroup>
+}
+
+/// Evaluate whether an installed `(pkg_name, installed_version)` satisfies `r`.
+pub fn Relation.satisfied_by(r: Relation, pkg_name: str, installed: DebVersion) -> bool {
+    if r.package != pkg_name {
+        return false
+    }
+    if r.version is .Some(vc) {
+        vc.satisfied_by(installed)
+    } else {
+        true
+    }
+}
+
+/// Evaluate whether `r`'s build profile formula holds under `active_profiles`.
+/// Empty `build_profiles` always evaluates to `true`.
+pub fn Relation.profiles_match(r: Relation, active_profiles: [str]) -> bool {
+    if r.build_profiles.is_empty() {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < r.build_profiles.len() {
+        if r.build_profiles[i].satisfied_by(active_profiles) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Evaluate whether `r`'s architecture restriction list matches `host_arch`
+/// (exact match or `any` wildcard; negated list requires none of the negated
+/// entries to match). Empty `architectures` matches all architectures.
+pub fn Relation.arch_matches(r: Relation, host_arch: str) -> bool {
+    if r.architectures.is_empty() {
+        return true
+    }
+    let all_negated: bool = true
+    let i: u64 = 0u64
+    while i < r.architectures.len() {
+        if !r.architectures[i].negated {
+            all_negated = false
+            break
+        }
+        i += 1u64
+    }
+    if all_negated {
+        let j: u64 = 0u64
+        while j < r.architectures.len() {
+            let a: view str = r.architectures[j].arch
+            if a == host_arch || a == "any" {
+                return false
+            }
+            j += 1u64
+        }
+        return true
+    }
+    let k: u64 = 0u64
+    while k < r.architectures.len() {
+        let ar: view ArchRestriction = r.architectures[k]
+        if !ar.negated && (ar.arch == host_arch || ar.arch == "any") {
+            return true
+        }
+        k += 1u64
+    }
+    false
+}
+
+/// Format a single [[Relation]] in canonical Debian syntax.
+pub fn Relation.to_str(r: Relation) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(r.package.len() + 32u64)
+    out.push_str(r.package)
+    if r.arch_qual is .Some(aq) {
+        out.push_byte(0x3Au8)
+        out.push_str(aq)
+    }
+    if r.version is .Some(vc) {
+        out.push_str(" (")
+        out.push_str(vc.op.as_str())
+        out.push_byte(0x20u8)
+        out.push_str(vc.version.to_str())
+        out.push_byte(0x29u8)
+    }
+    if !r.architectures.is_empty() {
+        out.push_str(" [")
+        let i: u64 = 0u64
+        while i < r.architectures.len() {
+            if i > 0u64 {
+                out.push_byte(0x20u8)
+            }
+            if r.architectures[i].negated {
+                out.push_byte(0x21u8)
+            }
+            out.push_str(r.architectures[i].arch)
+            i += 1u64
+        }
+        out.push_byte(0x5Du8)
+    }
+    let gi: u64 = 0u64
+    while gi < r.build_profiles.len() {
+        out.push_str(" <")
+        let g: view BuildProfileGroup = r.build_profiles[gi]
+        let ti: u64 = 0u64
+        while ti < g.terms.len() {
+            if ti > 0u64 {
+                out.push_byte(0x20u8)
+            }
+            if g.terms[ti].negated {
+                out.push_byte(0x21u8)
+            }
+            out.push_str(g.terms[ti].profile)
+            ti += 1u64
+        }
+        out.push_byte(0x3Eu8)
+        gi += 1u64
+    }
+    out.into_str_lossy()
+}
+
+/// Pipe-separated (`|`) alternatives within a dependency clause.
+@derive(Eq, Show)
+pub struct RelationAlternatives {
+    pub alternatives: Vec<Relation>
+}
+
+/// Format pipe-separated alternatives as `"a | b"`.
+pub fn RelationAlternatives.to_str(alt: RelationAlternatives) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < alt.alternatives.len() {
+        if i > 0u64 {
+            out.push_str(" | ")
+        }
+        out.push_str(alt.alternatives[i].to_str())
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+/// Full comma-separated Debian package relationship list (`Depends`, `Build-Depends`, etc.).
+@derive(Eq, Show)
+pub struct Relations {
+    pub groups: Vec<RelationAlternatives>
+}
+
+/// Number of comma-separated dependency groups.
+@inline(always)
+pub fn Relations.len(rels: Relations) -> u64 {
+    rels.groups.len()
+}
+
+/// Return `true` when no relations are present.
+@inline(always)
+pub fn Relations.is_empty(rels: Relations) -> bool {
+    rels.groups.is_empty()
+}
+
+/// Format a [[Relations]] list in canonical Debian `", "` / `" | "` syntax.
+pub fn Relations.to_str(rels: Relations) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < rels.groups.len() {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        out.push_str(rels.groups[i].to_str())
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+// ---------------------------------------------------------------------------
+// Relation Parser Internals
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn is_rel_ws(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8
+}
+
+@inline(always)
+priv fn skip_rel_ws(data: [u8], pos: u64, end: u64) -> u64 {
+    let p: u64 = pos
+    while p < end && is_rel_ws(data[p]) {
+        p += 1u64
+    }
+    p
+}
+
+/// Valid package name byte per Debian Policy §5.6.1 (plus `$`, `{`, `}`, `:`
+/// for debhelper substvars like `${shlibs:Depends}` when starting with `$`).
+@inline(always)
+priv fn is_pkg_name_byte(b: u8) -> bool {
+    (b >= 0x61u8 && b <= 0x7Au8) // a-z
+        || (b >= 0x41u8 && b <= 0x5Au8) // A-Z (some substvars/legacy)
+        || (b >= 0x30u8 && b <= 0x39u8) // 0-9
+        || b == 0x2Bu8 // '+'
+        || b == 0x2Du8 // '-'
+        || b == 0x2Eu8 // '.'
+}
+
+@inline(always)
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 0x61u8 && b <= 0x7Au8)
+        || (b >= 0x41u8 && b <= 0x5Au8)
+        || (b >= 0x30u8 && b <= 0x39u8)
+        || b == 0x2Du8 // '-'
+        || b == 0x2Eu8 // '.'
+        || b == 0x5Fu8 // '_'
+}
+
+/// Parse a zero-allocation version constraint `op version` from `data[start..end]`.
+@inline
+pub fn parse_version_constraint_view(
+    data: [u8],
+    start: u64,
+    end: u64,
+) -> VersionConstraintView fails { DebError } {
+    let p: u64 = skip_rel_ws(data, start, end)
+    if p >= end {
+        fail .InvalidRelation { offset: p, reason: .InvalidVersionOperator }
+    }
+    let op: VersionOp = .Eq
+    let b0: u8 = data[p]
+    if b0 == 0x3Cu8 { // '<'
+        if p + 1u64 < end && data[p + 1u64] == 0x3Cu8 {
+            op = .Lt
+            p += 2u64
+        } else if p + 1u64 < end && data[p + 1u64] == 0x3Du8 {
+            op = .Le
+            p += 2u64
+        } else {
+            fail .InvalidRelation { offset: p, reason: .InvalidVersionOperator }
+        }
+    } else if b0 == 0x3Eu8 { // '>'
+        if p + 1u64 < end && data[p + 1u64] == 0x3Eu8 {
+            op = .Gt
+            p += 2u64
+        } else if p + 1u64 < end && data[p + 1u64] == 0x3Du8 {
+            op = .Ge
+            p += 2u64
+        } else {
+            fail .InvalidRelation { offset: p, reason: .InvalidVersionOperator }
+        }
+    } else if b0 == 0x3Du8 { // '='
+        op = .Eq
+        p += 1u64
+    } else {
+        fail .InvalidRelation { offset: p, reason: .InvalidVersionOperator }
+    }
+
+    let v_start: u64 = skip_rel_ws(data, p, end)
+    let v_end: u64 = end
+    while v_end > v_start && is_rel_ws(data[v_end - 1u64]) {
+        v_end -= 1u64
+    }
+    let vv: DebVersionView = parse_version_view_span(data, Span.new(v_start, v_end)) catch {
+        DebError.InvalidVersion { .. }
+        | DebError.EpochOverflow { .. }
+        | DebError.InvalidUtf8 { .. }
+        | DebError.UnexpectedIndent { .. }
+        | DebError.MissingColon { .. }
+        | DebError.InvalidFieldName { .. }
+        | DebError.EmptyContinuationLine { .. }
+        | DebError.InvalidRelation { .. }
+        | DebError.BufferTooSmall { .. } => {
+            fail .InvalidRelation { offset: v_start, reason: .InvalidVersionInConstraint }
+        },
+    }
+    VersionConstraintView { op: op, version: vv }
+}
+
+/// Parse one [[Relation]] atom from `data[start..end]`.
+priv fn parse_single_relation(data: [u8], start: u64, end: u64) -> Relation fails { DebError } {
+    let p: u64 = skip_rel_ws(data, start, end)
+    if p >= end {
+        fail .InvalidRelation { offset: p, reason: .EmptyPackageName }
+    }
+
+    // 1. Package name (or debhelper substvar `${...}`).
+    let pkg_start: u64 = p
+    let arch_qual: Option<str> = .None
+    if data[p] == 0x24u8 && p + 1u64 < end && data[p + 1u64] == 0x7Bu8 {
+        let close: u64 = std.bytes.find_byte(data, p + 2u64, end, 0x7Du8)
+        if close >= end {
+            fail .InvalidRelation { offset: p, reason: .InvalidPackageName }
+        }
+        p = close + 1u64
+    } else {
+        while p < end && is_pkg_name_byte(data[p]) {
+            p += 1u64
+        }
+    }
+    if p == pkg_start {
+        fail .InvalidRelation { offset: pkg_start, reason: .InvalidPackageName }
+    }
+    let pkg: str = slice_to_str(data[pkg_start..p])
+
+    // 2. Optional `:archqual` (e.g. `:any`, `:native`, `:amd64`).
+    if p < end && data[p] == 0x3Au8 {
+        p += 1u64
+        let aq_start: u64 = p
+        while p < end && is_ident_byte(data[p]) {
+            p += 1u64
+        }
+        if p == aq_start {
+            fail .InvalidRelation { offset: aq_start, reason: .InvalidArchQualifier }
+        }
+        let aq: str = slice_to_str(data[aq_start..p])
+        arch_qual = .Some(move aq)
+    }
+
+    p = skip_rel_ws(data, p, end)
+
+    // 3. Optional version constraint `(...)`.
+    let version: Option<VersionConstraint> = .None
+    if p < end && data[p] == 0x28u8 {
+        let close: u64 = std.bytes.find_byte(data, p + 1u64, end, 0x29u8)
+        if close >= end {
+            fail .InvalidRelation { offset: p, reason: .UnterminatedVersionConstraint }
+        }
+        let vcv: VersionConstraintView = parse_version_constraint_view(data, p + 1u64, close)?
+        version = .Some(VersionConstraint {
+            op: vcv.op,
+            version: vcv.version.to_owned(data),
+        })
+        p = skip_rel_ws(data, close + 1u64, end)
+    }
+
+    // 4. Optional architecture restriction list `[...]`.
+    let architectures: Vec<ArchRestriction> = []
+    if p < end && data[p] == 0x5Bu8 {
+        let close: u64 = std.bytes.find_byte(data, p + 1u64, end, 0x5Du8)
+        if close >= end {
+            fail .InvalidRelation { offset: p, reason: .UnterminatedArchList }
+        }
+        let ap: u64 = skip_rel_ws(data, p + 1u64, close)
+        if ap >= close {
+            fail .InvalidRelation { offset: ap, reason: .EmptyArchToken }
+        }
+        while ap < close {
+            let neg: bool = false
+            if data[ap] == 0x21u8 {
+                neg = true
+                ap += 1u64
+            }
+            let tok_start: u64 = ap
+            while ap < close && !is_rel_ws(data[ap]) {
+                if !is_ident_byte(data[ap]) {
+                    fail .InvalidRelation { offset: ap, reason: .EmptyArchToken }
+                }
+                ap += 1u64
+            }
+            if ap == tok_start {
+                fail .InvalidRelation { offset: tok_start, reason: .EmptyArchToken }
+            }
+            let arch_s: str = slice_to_str(data[tok_start..ap])
+            architectures.push(ArchRestriction { negated: neg, arch: move arch_s })
+            ap = skip_rel_ws(data, ap, close)
+        }
+        p = skip_rel_ws(data, close + 1u64, end)
+    }
+
+    // 5. Optional build profile restriction lists `<...> <...>`.
+    let build_profiles: Vec<BuildProfileGroup> = []
+    while p < end && data[p] == 0x3Cu8 {
+        let close: u64 = std.bytes.find_byte(data, p + 1u64, end, 0x3Eu8)
+        if close >= end {
+            fail .InvalidRelation { offset: p, reason: .UnterminatedProfileList }
+        }
+        let terms: Vec<BuildProfileTerm> = []
+        let bp: u64 = skip_rel_ws(data, p + 1u64, close)
+        if bp >= close {
+            fail .InvalidRelation { offset: bp, reason: .EmptyProfileToken }
+        }
+        while bp < close {
+            let neg: bool = false
+            if data[bp] == 0x21u8 {
+                neg = true
+                bp += 1u64
+            }
+            let tok_start: u64 = bp
+            while bp < close && !is_rel_ws(data[bp]) {
+                if !is_ident_byte(data[bp]) {
+                    fail .InvalidRelation { offset: bp, reason: .EmptyProfileToken }
+                }
+                bp += 1u64
+            }
+            if bp == tok_start {
+                fail .InvalidRelation { offset: tok_start, reason: .EmptyProfileToken }
+            }
+            let prof_s: str = slice_to_str(data[tok_start..bp])
+            terms.push(BuildProfileTerm { negated: neg, profile: move prof_s })
+            bp = skip_rel_ws(data, bp, close)
+        }
+        build_profiles.push(BuildProfileGroup { terms: move terms })
+        p = skip_rel_ws(data, close + 1u64, end)
+    }
+
+    if p < end {
+        fail .InvalidRelation { offset: p, reason: .TrailingGarbage }
+    }
+
+    Relation {
+        package: move pkg,
+        arch_qual: move arch_qual,
+        version: move version,
+        architectures: move architectures,
+        build_profiles: move build_profiles,
+    }
+}
+
+/// Parse a Debian Policy §7.1 package relationship field from raw UTF-8 bytes
+/// (e.g. `Depends`, `Build-Depends`, `Provides`, `Breaks`, `Conflicts`).
+pub fn Relations.parse_bytes(data: [u8]) -> Relations fails { DebError } {
+    validate_utf8(data)?
+    let n: u64 = data.len()
+    let groups: Vec<RelationAlternatives> = []
+    let pos: u64 = 0u64
+
+    while pos < n {
+        let comma: u64 = std.bytes.find_byte(data, pos, n, 0x2Cu8)
+        let grp_start: u64 = skip_rel_ws(data, pos, comma)
+        let grp_end: u64 = comma
+        while grp_end > grp_start && is_rel_ws(data[grp_end - 1u64]) {
+            grp_end -= 1u64
+        }
+        if grp_start < grp_end {
+            let alts: Vec<Relation> = []
+            let ap: u64 = grp_start
+            while ap < grp_end {
+                let pipe: u64 = std.bytes.find_byte(data, ap, grp_end, 0x7Cu8)
+                let rel: Relation = parse_single_relation(data, ap, pipe)?
+                alts.push(move rel)
+                if pipe >= grp_end {
+                    break
+                }
+                ap = pipe + 1u64
+            }
+            groups.push(RelationAlternatives { alternatives: move alts })
+        }
+        if comma >= n {
+            break
+        }
+        pos = comma + 1u64
+    }
+
+    Relations { groups: move groups }
+}
+
+/// Parse a Debian Policy §7.1 package relationship field from a string.
+pub fn Relations.parse(s: str) -> Relations fails { DebError } {
+    Relations.parse_bytes(s)?
+}

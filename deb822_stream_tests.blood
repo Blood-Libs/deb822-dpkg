@@ -1,0 +1,749 @@
+/// Deb822 DOM, streaming iterators, canonical writer, `@budget(max_heap_allocs: 0)`
+/// proofs, differential FNV-1a parity checks, `std.Tape` round-trip properties,
+/// and arbitrary-byte zero-trap fuzz tests for `deb822_dpkg`.
+namespace deb822_dpkg
+
+const T_FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325u64
+const T_FNV_PRIME: u64 = 0x0100_0000_01b3u64
+
+@inline(always)
+@overflow(wrap)
+priv fn t_mix(h: u64, v: u64) -> u64 {
+    (h ^ v) * T_FNV_PRIME
+}
+
+@inline
+@overflow(wrap)
+priv fn t_fold_bytes(h0: u64, bs: [u8]) -> u64 {
+    let h: u64 = h0
+    let i: u64 = 0u64
+    while i < bs.len() {
+        h = (h ^ bs[i].to_u64()) * T_FNV_PRIME
+        i += 1u64
+    }
+    h
+}
+
+@inline(always)
+priv fn t_ord_code(o: Ordering) -> u64 {
+    match o {
+        .Less => 1u64,
+        .Equal => 2u64,
+        .Greater => 3u64,
+    }
+}
+
+/// Independent owned-DOM FNV-1a folder matching `fold_deb822_stream` bit-for-bit.
+@overflow(wrap)
+priv fn fold_owned_document(doc: Deb822Document, h0: u64) -> u64 fails { DebError } {
+    let ref0: DebVersion = DebVersion.parse("1.0~rc1")?
+    let ref1: DebVersion = DebVersion.parse("1:2.0+dfsg-1")?
+    let ref2: DebVersion = DebVersion.parse("2:5.10.0-1~bpo12+1")?
+
+    let h: u64 = h0
+    let para_count: u64 = 0u64
+    let total_fields: u64 = 0u64
+    let ver_lt: u64 = 0u64
+    let ver_eq: u64 = 0u64
+    let ver_gt: u64 = 0u64
+    let prev_ver: Option<DebVersion> = .None
+
+    let pi: u64 = 0u64
+    while pi < doc.paragraphs.len() {
+        let p: view Paragraph = doc.paragraphs[pi]
+        para_count += 1u64
+        let hp: u64 = T_FNV_OFFSET
+        let fc: u64 = 0u64
+        let has_pkg: bool = false
+        let has_desc: bool = false
+        let ver_str: Option<str> = .None
+
+        let fi: u64 = 0u64
+        while fi < p.fields.len() {
+            let f: view Field = p.fields[fi]
+            fc += 1u64
+            hp = t_mix(hp, f.name.len())
+            hp = t_fold_bytes(hp, f.name)
+            hp = t_mix(hp, f.value.len())
+            hp = t_fold_bytes(hp, f.value)
+
+            if !has_pkg && eq_ignore_ascii_case_bytes(f.name, "package") {
+                has_pkg = true
+            } else if ver_str.is_none() && eq_ignore_ascii_case_bytes(f.name, "version") {
+                ver_str = .Some(f.value.clone())
+            } else if !has_desc && eq_ignore_ascii_case_bytes(f.name, "description") {
+                has_desc = true
+            }
+            fi += 1u64
+        }
+
+        let has_ver: bool = ver_str.is_some()
+        if ver_str is .Some(vs) {
+            let vv: DebVersion = DebVersion.parse(vs)?
+            let ef: u64 = if vv.epoch.is_some() { 1u64 } else { 0u64 }
+            let nf: u64 = if vv.is_native() { 1u64 } else { 0u64 }
+            hp = t_mix(hp, (ef << 1u64) | nf)
+            hp = t_mix(hp, vv.epoch_or_zero().to_u64())
+            hp = t_mix(hp, vv.upstream.len())
+            hp = t_fold_bytes(hp, vv.upstream)
+            if vv.revision is .Some(rv) {
+                hp = t_mix(hp, 1u64)
+                hp = t_mix(hp, rv.len())
+                hp = t_fold_bytes(hp, rv)
+            } else {
+                hp = t_mix(hp, 0u64)
+            }
+
+            if prev_ver is .Some(pv) {
+                let op: Ordering = vv.cmp(pv)
+                hp = t_mix(hp, t_ord_code(op))
+                match op {
+                    .Less => { ver_lt += 1u64 },
+                    .Equal => { ver_eq += 1u64 },
+                    .Greater => { ver_gt += 1u64 },
+                }
+            }
+
+            let o0: Ordering = vv.cmp(ref0)
+            hp = t_mix(hp, t_ord_code(o0))
+            match o0 {
+                .Less => { ver_lt += 1u64 },
+                .Equal => { ver_eq += 1u64 },
+                .Greater => { ver_gt += 1u64 },
+            }
+
+            let o1: Ordering = vv.cmp(ref1)
+            hp = t_mix(hp, t_ord_code(o1))
+            match o1 {
+                .Less => { ver_lt += 1u64 },
+                .Equal => { ver_eq += 1u64 },
+                .Greater => { ver_gt += 1u64 },
+            }
+
+            let o2: Ordering = vv.cmp(ref2)
+            hp = t_mix(hp, t_ord_code(o2))
+            match o2 {
+                .Less => { ver_lt += 1u64 },
+                .Equal => { ver_eq += 1u64 },
+                .Greater => { ver_gt += 1u64 },
+            }
+
+            prev_ver = .Some(move vv)
+        }
+
+        let meta_bits: u64 = (if has_pkg { 1u64 } else { 0u64 })
+            | (if has_ver { 2u64 } else { 0u64 })
+            | (if has_desc { 4u64 } else { 0u64 })
+        hp = t_mix(hp, meta_bits)
+
+        total_fields += fc
+        h = t_mix(h, fc)
+        h = t_mix(h, hp)
+        pi += 1u64
+    }
+
+    h = t_mix(h, para_count)
+    h = t_mix(h, total_fields)
+    h = t_mix(h, ver_lt)
+    h = t_mix(h, ver_eq)
+    t_mix(h, ver_gt)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Deb822 Parsing, Multi-Line Values, Comments & Case-Insensitive Lookups
+// ---------------------------------------------------------------------------
+
+test "deb822_parse_control_with_comments_and_multiline_description" {
+    let raw: str = """
+# Source stanza comment
+Source: demo-tool
+Maintainer: Example Maintainer <pkg-maint@example.org>
+Section: utils
+Priority: optional
+
+# Binary package comment
+
+Package: demo-tool
+Version: 1:2.4.0+dfsg-1~bpo12+1
+Architecture: amd64
+Depends:
+ libc6 (>= 2.36),
+ libssl3 (>= 3.0.0)
+Description: fast Debian control utility
+ Processes Deb822 control files cleanly.
+ .
+ Supports Packages, Sources, and Release indices.
+"""
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 2u64
+
+    let src: view Paragraph = doc.paragraphs[0u64]
+    assert src.len() == 4u64
+    assert src.get_case_insensitive("source") == .Some("demo-tool")
+    assert src.get_case_insensitive("SECTION") == .Some("utils")
+    assert src.get_case_insensitive("Missing").is_none()
+
+    let bin: view Paragraph = doc.paragraphs[1u64]
+    assert bin.get("package") == .Some("demo-tool")
+    // Empty first line in Depends: matches deb822-lossless Entry::value()
+    assert bin.get("Depends") == .Some("libc6 (>= 2.36),\nlibssl3 (>= 3.0.0)")
+    assert bin.get_folded("Depends") == .Some("libc6 (>= 2.36), libssl3 (>= 3.0.0)")
+    assert bin.get("Description") == .Some("fast Debian control utility\nProcesses Deb822 control files cleanly.\n.\nSupports Packages, Sources, and Release indices.")
+    assert bin.get_multiline("Description") == .Some("fast Debian control utility\nProcesses Deb822 control files cleanly.\n\nSupports Packages, Sources, and Release indices.")
+
+    let desc_f: view Field = bin.fields[4u64]
+    assert desc_f.short_description() == "fast Debian control utility"
+    assert desc_f.long_description() == .Some("Processes Deb822 control files cleanly.\n\nSupports Packages, Sources, and Release indices.")
+
+    let ver: Option<DebVersion> = bin.parse_version()?
+    assert ver is .Some(v) && v.epoch == .Some(1u32) && v.upstream == "2.4.0+dfsg" && v.revision == .Some("1~bpo12+1")
+}
+
+test "deb822_embedded_comments_colons_and_hash_in_continuation" {
+    let raw: str = """
+Package: test-edge
+# Comment between fields
+Build-Depends: debhelper (>= 13),
+# Comment inside multiline field
+ pkgconf
+Description: short summary
+ :line starting with colon
+ # hash after indent is value, not comment
+ .
+ final paragraph
+"""
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 1u64
+    let p: view Paragraph = doc.paragraphs[0u64]
+    assert p.len() == 3u64
+    assert p.get("Build-Depends") == .Some("debhelper (>= 13),\npkgconf")
+    assert p.get("Description") == .Some("short summary\n:line starting with colon\n# hash after indent is value, not comment\n.\nfinal paragraph")
+}
+
+test "deb822_crlf_utf8_and_empty_single_line_fields" {
+    let raw: str = "Package: café-pkg\r\nMaintainer: Renée Müller <pkg-maint@example.org>\r\nEmpty-Field:\r\nSpaces-Only-Value:   \t \r\n\r\nPackage: second\r\nVersion: 1.0\r\n"
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 2u64
+    assert doc.paragraphs[0u64].get("Package") == .Some("café-pkg")
+    assert doc.paragraphs[0u64].get("Maintainer") == .Some("Renée Müller <pkg-maint@example.org>")
+    assert doc.paragraphs[0u64].get("Empty-Field") == .Some("")
+    assert doc.paragraphs[0u64].get("Spaces-Only-Value") == .Some("")
+    assert doc.find_package("second").is_some()
+    assert doc.find_package("absent").is_none()
+}
+
+test "deb822_dom_mutation_set_insert_remove_get_all" {
+    let doc: Deb822Document = Deb822Document.parse_str("Package: alpha\nVersion: 1.0-1\nTag: net\nTag: cli\n")?
+    let p: Paragraph = doc.paragraphs[0u64].clone()
+
+    let tags: Vec<str> = p.get_all("tag")
+    assert tags.len() == 2u64
+    assert tags[0u64] == "net"
+    assert tags[1u64] == "cli"
+
+    // Case-insensitive update preserves original key casing ("Version")
+    p.set_field("version", "2.0-1")
+    assert p.get("Version") == .Some("2.0-1")
+    assert p.fields[1u64].name == "Version"
+
+    // Appending a new field
+    p.set_field("Priority", "standard")
+    assert p.contains_field("priority")
+    assert p.get("Priority") == .Some("standard")
+
+    // Removing duplicates case-insensitively
+    assert p.remove_field("TAG")
+    assert !p.remove_field("tag")
+    assert !p.contains_field("Tag")
+    assert p.len() == 3u64
+}
+
+test "deb822_dsc_and_release_checksums_stanza" {
+    let dsc: str = """
+Format: 3.0 (quilt)
+Source: demo-lib
+Binary: libdemo1, libdemo-dev
+Architecture: any
+Version: 3.2.1-4
+Checksums-Sha256:
+ 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 1024 demo-lib_3.2.1.orig.tar.xz
+ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 512 demo-lib_3.2.1-4.debian.tar.xz
+Files:
+ d41d8cd98f00b204e9800998ecf8427e 1024 demo-lib_3.2.1.orig.tar.xz
+"""
+    let doc: Deb822Document = Deb822Document.parse_str(dsc)?
+    assert doc.len() == 1u64
+    let p: view Paragraph = doc.paragraphs[0u64]
+    assert p.get("Format") == .Some("3.0 (quilt)")
+    assert p.get("Checksums-Sha256") == .Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef 1024 demo-lib_3.2.1.orig.tar.xz\nfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 512 demo-lib_3.2.1-4.debian.tar.xz")
+}
+
+test "deb822_empty_and_comments_only_documents" {
+    assert Deb822Document.parse_str("")?.is_empty()
+    assert Deb822Document.parse_str("\n\n  \n\t\n")?.is_empty()
+    assert Deb822Document.parse_str("# Header only\n# Second comment\n")?.is_empty()
+}
+
+test "deb822_syntax_error_taxonomy_and_positions" {
+    // 1. Unexpected leading indentation
+    let e1: Result<Deb822Document, DebError> = try Deb822Document.parse_str(" Indented: bad\n")
+    assert e1 is .Err(.UnexpectedIndent { pos: Position { line: 1u64, column: 1u64 }, .. })
+
+    // 2. Missing colon
+    let e2: Result<Deb822Document, DebError> = try Deb822Document.parse_str("Package: ok\nBrokenLineWithoutColon\n")
+    assert e2 is .Err(.MissingColon { pos: Position { line: 2u64, column: 1u64 }, .. })
+
+    // 3. Invalid field name (starts with '-', or contains space, or empty before ':')
+    let e3: Result<Deb822Document, DebError> = try Deb822Document.parse_str("-Bad: val\n")
+    assert e3 is .Err(.InvalidFieldName { pos: Position { line: 1u64, column: 1u64 }, .. })
+
+    let e4: Result<Deb822Document, DebError> = try Deb822Document.parse_str("Bad Key: val\n")
+    assert e4 is .Err(.InvalidFieldName { pos: Position { line: 1u64, column: 4u64 }, .. })
+
+    let e5: Result<Deb822Document, DebError> = try Deb822Document.parse_str(": no-key\n")
+    assert e5 is .Err(.InvalidFieldName { .. })
+
+    // 4. Empty continuation line (whitespace only inside paragraph)
+    let e6: Result<Deb822Document, DebError> = try Deb822Document.parse_str("Description: short\n   \n next\n")
+    assert e6 is .Err(.EmptyContinuationLine { pos: Position { line: 2u64, column: 1u64 }, .. })
+
+    // 5. Invalid UTF-8
+    let bad_utf8: [u8; 4] = [0x50u8, 0x3Au8, 0xFFu8, 0x0Au8]
+    let e7: Result<Deb822Document, DebError> = try Deb822Document.parse(bad_utf8)
+    assert e7 is .Err(.InvalidUtf8 { offset: 2u64, .. })
+    if e7 is .Err(err) {
+        assert err.position().is_some()
+        assert err.message().contains("invalid UTF-8")
+    }
+}
+
+test "deb822_writer_canonical_roundtrip_and_custom_indent" {
+    let w: Deb822Writer = Deb822Writer.with_indent(2u64)
+    w.write_comment("Generated Packages file")
+    let p1: Paragraph = Paragraph.new()
+    p1.set_field("Package", "app-one")
+    p1.set_field("Version", "1:1.2.3-4")
+    p1.set_field("Description", "short line\ndetails line 1\n\ndetails line 2")
+    w.write_paragraph(p1)
+
+    let p2: Paragraph = Paragraph.new()
+    p2.set_field("Package", "app-two")
+    p2.set_field("Version", "0.5~rc1")
+    w.write_paragraph(p2)
+
+    let text: str = w.finish()
+    assert text.contains("  .\n")
+    assert text.contains("# Generated Packages file\n")
+
+    let parsed: Deb822Document = Deb822Document.parse_str(text)?
+    assert parsed.len() == 2u64
+    assert parsed.paragraphs[0u64].get_multiline("Description") == .Some("short line\ndetails line 1\n\ndetails line 2")
+
+    // Canonical to_deb822 round-trip is idempotent
+    let canon1: str = parsed.to_deb822()
+    let reparsed: Deb822Document = Deb822Document.parse_str(canon1)?
+    assert reparsed == parsed
+    assert reparsed.to_deb822() == canon1
+}
+
+test "deb822_value_line_iter_preserve_indent" {
+    let raw: str = "Description: tool\n paragraph 1\n   indented code\n .\n paragraph 2\n"
+    let pit: ParagraphIter = ParagraphIter.new(raw)
+    let .Some(p) = pit.next(raw)? else { assert false; return }
+    let .Some(f) = p.get_field(raw, "description")? else { assert false; return }
+    let vit: ValueLineIter = f.value_lines()
+    let .Some(l0) = vit.next_preserve_indent(raw) else { assert false; return }
+    let .Some(l1) = vit.next_preserve_indent(raw) else { assert false; return }
+    let .Some(l2) = vit.next_preserve_indent(raw) else { assert false; return }
+    let .Some(l3) = vit.next_preserve_indent(raw) else { assert false; return }
+    let .Some(l4) = vit.next_preserve_indent(raw) else { assert false; return }
+    assert vit.next_preserve_indent(raw).is_none()
+
+    assert l0.eq_bytes(raw, "tool")
+    assert l1.eq_bytes(raw, "paragraph 1")
+    // 3 leading spaces -> 1 stripped -> 2 preserved
+    assert l2.eq_bytes(raw, "  indented code")
+    assert l3.eq_bytes(raw, ".")
+    assert l4.eq_bytes(raw, "paragraph 2")
+}
+
+// ---------------------------------------------------------------------------
+// 2. `@budget(max_heap_allocs: 0)` Proofs for Streaming & Folding
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_walk_paragraphs_and_fields(data: [u8]) -> (u64, u64, u64) fails { DebError } {
+    let pit: ParagraphIter = ParagraphIter.new(data)
+    let p_cnt: u64 = 0u64
+    let f_cnt: u64 = 0u64
+    let v_bytes: u64 = 0u64
+    loop {
+        let .Some(p) = pit.next(data)? else { break }
+        p_cnt += 1u64
+        let fit: FieldIter = p.fields()
+        loop {
+            let .Some(f) = fit.next(data)? else { break }
+            f_cnt += 1u64
+            v_bytes += f.value_byte_len(data)
+        }
+    }
+    (p_cnt, f_cnt, v_bytes)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_get_field_check(data: [u8], target_pkg: [u8]) -> bool fails { DebError } {
+    let pit: ParagraphIter = ParagraphIter.new(data)
+    loop {
+        let .Some(p) = pit.next(data)? else { break }
+        if p.get_field(data, "package")? is .Some(pf) {
+            if pf.eq_value_bytes(data, target_pkg) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_scan_summary(data: [u8]) -> Deb822Summary fails { DebError } {
+    scan_deb822_summary(data)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_fold_stream(data: [u8]) -> u64 fails { DebError } {
+    fold_deb822_stream(data, T_FNV_OFFSET)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_doc_write_into(doc: Deb822Document, mut dst: [u8]) -> u64 fails { DebError } {
+    doc.write_into(mut dst)?
+}
+
+test "budget_zero_alloc_paragraph_and_field_iter" {
+    let raw: str = """
+# Comment
+Package: coreutils
+Version: 9.1-1
+Description: GNU core utilities
+ Essential file, shell and text utilities.
+ .
+ Includes ls, cp, mv, rm.
+
+Package: bash
+Version: 5.2.15-2+b2
+Description: GNU Bourne Again SHell
+"""
+    let (ps, fs, vb): (u64, u64, u64) = zero_alloc_walk_paragraphs_and_fields(raw)?
+    assert ps == 2u64
+    assert fs == 6u64
+    assert vb > 80u64
+}
+
+test "budget_zero_alloc_case_insensitive_field_lookup" {
+    let raw: str = "Package: alpha\nVersion: 1.0\n\nPackage: beta\nVersion: 2.0-1\n"
+    assert zero_alloc_get_field_check(raw, "beta")?
+    assert !zero_alloc_get_field_check(raw, "gamma")?
+}
+
+test "budget_zero_alloc_scan_deb822_summary" {
+    let raw: str = "# top\nPackage: a\nVersion: 1.0-1\nDescription: first\n line two\n .\n line three\n\n# mid\nPackage: b\nVersion: 2:3.4~rc1-1\n"
+    let sum: Deb822Summary = zero_alloc_scan_summary(raw)?
+    assert sum.paragraph_count == 2u64
+    assert sum.field_count == 5u64
+    assert sum.continuation_line_count == 3u64
+    assert sum.comment_line_count == 2u64
+    assert sum.version_count == 2u64
+}
+
+test "budget_zero_alloc_fold_deb822_stream_matches_owned" {
+    let raw: str = """
+# Debian Packages sample
+Package: zlib1g
+Version: 1:1.2.13.dfsg-1
+Architecture: amd64
+Maintainer: Package Maintainer <pkg-maint@example.org>
+Depends: libc6 (>= 2.14)
+Description: compression library - runtime
+ zlib is a library implementing the deflate compression method.
+ .
+ This package includes the shared library.
+
+Package: openssl
+Version: 3.0.13-1~deb12u1
+Architecture: amd64
+Maintainer: Package Maintainer <pkg-maint@example.org>
+Depends:
+ libc6 (>= 2.34),
+ libssl3 (= 3.0.13-1~deb12u1)
+Description: Secure Sockets Layer toolkit
+ Cryptographic library and CLI tool.
+
+Package: base-files
+Version: 12.4+deb12u5
+Architecture: amd64
+Description: Debian base system miscellaneous files
+"""
+    let hs: u64 = zero_alloc_fold_stream(raw)?
+    let owned: Deb822Document = Deb822Document.parse_str(raw)?
+    let ho: u64 = fold_owned_document(owned, T_FNV_OFFSET)?
+    assert hs == ho
+    assert hs != T_FNV_OFFSET
+}
+
+test "budget_zero_alloc_write_into_document" {
+    let doc: Deb822Document = Deb822Document.parse_str("Package: demo\nVersion: 1.0-1\nDescription: one\n two\n .\n three\n")?
+    let dst: [u8; 256] = [0u8; 256]
+    let n: u64 = zero_alloc_doc_write_into(doc, mut dst)?
+    assert n > 0u64
+    let reparsed: Deb822Document = Deb822Document.parse(dst[0u64..n])?
+    assert reparsed == doc
+
+    let tiny: [u8; 8] = [0u8; 8]
+    assert (try doc.write_into(mut tiny)) is .Err(.BufferTooSmall { .. })
+}
+
+// ---------------------------------------------------------------------------
+// 3. `std.Tape` Property Tests & Zero-Trap Arbitrary-Byte Fuzzing
+// ---------------------------------------------------------------------------
+
+test "property_deb822_writer_roundtrip_and_stream_parity" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let pkgs: [str; 6] = ["libfoo1", "bar-utils", "baz-common", "net-cli", "core-rt", "pkg-doc"]
+    let vers: [str; 6] = [
+        "1.0~rc1",
+        "1.0-1",
+        "1:2.0+dfsg-1",
+        "2:5.10.0-1~bpo12+1",
+        "3.14.15+deb12u1",
+        "0.9.8-2ubuntu0.2",
+    ]
+    let archs: [str; 4] = ["amd64", "arm64", "all", "any"]
+
+    for _ in 0u64..16u64 {
+        let doc: Deb822Document = Deb822Document.new()
+        let np: u64 = 1u64 + t.pick(5u64)
+        let i: u64 = 0u64
+        while i < np {
+            let p: Paragraph = Paragraph.new()
+            p.set_field("Package", pkgs[t.pick(6u64)])
+            p.set_field("Version", vers[t.pick(6u64)])
+            p.set_field("Architecture", archs[t.pick(4u64)])
+            if t.pick(2u64) == 0u64 {
+                p.set_field("Description", "Summary for pkg $i\nLine one\n.\nLine two")
+            } else {
+                p.set_field("Description", "Single line summary $i")
+            }
+            doc.paragraphs.push(move p)
+            i += 1u64
+        }
+
+        let text: str = doc.to_deb822()
+        let reparsed: Deb822Document = Deb822Document.parse_str(text)?
+        assert reparsed == doc
+
+        let hs: u64 = zero_alloc_fold_stream(text)?
+        let ho: u64 = fold_owned_document(reparsed, T_FNV_OFFSET)?
+        assert hs == ho
+
+        let sum: Deb822Summary = zero_alloc_scan_summary(text)?
+        assert sum.paragraph_count == np
+        assert sum.version_count == np
+    }
+}
+
+test "fuzz_arbitrary_bytes_zero_traps" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let interesting: [u8; 20] = [
+        0x20u8, 0x09u8, 0x0Au8, 0x0Du8,
+        0x23u8, 0x3Au8, 0x2Du8, 0x2Eu8,
+        0x2Bu8, 0x7Eu8, 0x28u8, 0x29u8,
+        0x5Bu8, 0x5Du8, 0x3Cu8, 0x3Eu8,
+        0x2Cu8, 0x7Cu8, 0x30u8, 0xFFu8,
+    ]
+    let completed: u64 = 0u64
+    for _ in 0u64..32u64 {
+        let len: u64 = t.pick(160u64)
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        let i: u64 = 0u64
+        while i < len {
+            if t.pick(2u64) == 0u64 {
+                buf.push_byte(interesting[t.pick(20u64)])
+            } else {
+                buf.push_byte(t.pick(256u64).to_u8())
+            }
+            i += 1u64
+        }
+        let raw: [u8] = buf.view_of()
+
+        let _ = try Deb822Document.parse(raw)
+        let _ = try scan_deb822_summary(raw)
+        let _ = try fold_deb822_stream(raw, T_FNV_OFFSET)
+        let _ = try parse_version_view(raw)
+        let _ = try parse_version_view_lenient(raw)
+        let _ = try Relations.parse_bytes(raw)
+        let _ = verrevcmp_bytes(raw, "1.0~rc1")
+
+        let pit: ParagraphIter = ParagraphIter.new(raw)
+        let steps: u64 = 0u64
+        while steps < 64u64 {
+            match try pit.next(raw) {
+                .Ok(.Some(ps)) => {
+                    let fit: FieldIter = ps.fields()
+                    let fsteps: u64 = 0u64
+                    while fsteps < 64u64 {
+                        match try fit.next(raw) {
+                            .Ok(.Some(_)) => { fsteps += 1u64 },
+                            .Ok(.None) | .Err(_) => break,
+                        }
+                    }
+                    steps += 1u64
+                },
+                .Ok(.None) | .Err(_) => break,
+            }
+        }
+        completed += 1u64
+    }
+    assert completed == 32u64
+}
+
+// ---------------------------------------------------------------------------
+// 4. Additional Deb822 Format, Streaming & Diagnostic Edge Cases
+// ---------------------------------------------------------------------------
+
+test "deb822_sources_stanza_with_package_list_and_vcs" {
+    let raw: str = """
+Package: example-server
+Binary: example-server, example-server-doc
+Version: 2.1.4+dfsg-3
+Maintainer: Example Team <pkg-maint@example.org>
+Build-Depends: debhelper-compat (= 13), pkgconf
+Architecture: any all
+Standards-Version: 4.6.2
+Format: 3.0 (quilt)
+Vcs-Browser: https://git.example.org/debian/example-server
+# Upstream mirror
+Vcs-Git: https://git.example.org/debian/example-server.git
+Package-List:
+ example-server deb net optional arch=any
+ example-server-doc deb doc optional arch=all
+Directory: pool/main/e/example-server
+Priority: source
+Section: net
+"""
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 1u64
+    let p: view Paragraph = doc.paragraphs[0u64]
+    assert p.get("Vcs-Git") == .Some("https://git.example.org/debian/example-server.git")
+    assert p.get("Package-List") == .Some("example-server deb net optional arch=any\nexample-server-doc deb doc optional arch=all")
+    assert p.get("Directory") == .Some("pool/main/e/example-server")
+}
+
+test "deb822_release_index_stanza" {
+    let raw: str = """
+Origin: Example
+Label: Example-Stable
+Suite: stable
+Codename: bookworm
+Architectures: amd64 arm64
+Components: main contrib
+Description: Example stable repository
+SHA256:
+ 0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff 12345 main/binary-amd64/Packages
+ ffffeeee0000111122223333444455556666777788889999aaaabbbbccccdddd 4321 main/binary-amd64/Packages.xz
+"""
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 1u64
+    let p: view Paragraph = doc.paragraphs[0u64]
+    assert p.get("Suite") == .Some("stable")
+    assert p.get("Codename") == .Some("bookworm")
+    assert p.get("SHA256") == .Some("0000111122223333444455556666777788889999aaaabbbbccccddddeeeeffff 12345 main/binary-amd64/Packages\nffffeeee0000111122223333444455556666777788889999aaaabbbbccccdddd 4321 main/binary-amd64/Packages.xz")
+}
+
+test "deb822_multiple_blank_lines_and_whitespace_separators" {
+    let raw: str = "\n\n  \nPackage: p1\nVersion: 1.0\n\n\n\t\nPackage: p2\nVersion: 2.0\n\n\n"
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 2u64
+    assert doc.paragraphs[0u64].get("Package") == .Some("p1")
+    assert doc.paragraphs[1u64].get("Package") == .Some("p2")
+}
+
+test "deb822_no_trailing_newline_at_eof" {
+    let raw: str = "Package: no-eol\nVersion: 1.2-3\nDescription: line 1\n line 2"
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 1u64
+    assert doc.paragraphs[0u64].get("Description") == .Some("line 1\nline 2")
+}
+
+test "deb822_tab_indentation_and_tab_after_colon" {
+    let raw: str = "Package:\t\ttabbed\nDescription:\tsummary\n\tcontinuation one\n\t\tcontinuation two\n"
+    let doc: Deb822Document = Deb822Document.parse_str(raw)?
+    assert doc.len() == 1u64
+    assert doc.paragraphs[0u64].get("Package") == .Some("tabbed")
+    assert doc.paragraphs[0u64].get("Description") == .Some("summary\ncontinuation one\ncontinuation two")
+}
+
+test "deb822_field_span_accessors_and_eq_value_bytes" {
+    let raw: str = "Package: demo\nDescription: head\n body\n"
+    let pit: ParagraphIter = ParagraphIter.new(raw)
+    let .Some(p) = pit.next(raw)? else { assert false; return }
+    let fit: FieldIter = p.fields()
+
+    let .Some(f0) = fit.next(raw)? else { assert false; return }
+    assert std.bytes.eq(f0.name_bytes(raw), "Package")
+    assert f0.is_single_line()
+    assert f0.single_line_bytes(raw) is .Some(sb) && std.bytes.eq(sb, "demo")
+    assert f0.eq_value_bytes(raw, "demo")
+    assert f0.full_span().eq_bytes(raw, "Package: demo\n")
+
+    let .Some(f1) = fit.next(raw)? else { assert false; return }
+    assert !f1.is_single_line()
+    assert f1.single_line_bytes(raw).is_none()
+    assert f1.eq_value_bytes(raw, "head\nbody")
+    assert !f1.eq_value_bytes(raw, "head\nother")
+    assert f1.raw_value().len() > 0u64
+    assert f1.full_span().len() > f1.raw_value().len()
+}
+
+test "deb822_error_messages_and_position_coverage" {
+    let pos: Position = Position.start()
+    assert pos.to_str() == "1:1"
+
+    let errs: [DebError; 9] = [
+        DebError.InvalidUtf8 { pos: pos, offset: 0u64 },
+        DebError.InvalidVersion { offset: 3u64, reason: .UpstreamMustStartWithDigit },
+        DebError.EpochOverflow { offset: 0u64 },
+        DebError.UnexpectedIndent { pos: pos, offset: 0u64 },
+        DebError.MissingColon { pos: pos, offset: 0u64 },
+        DebError.InvalidFieldName { pos: pos, offset: 0u64 },
+        DebError.EmptyContinuationLine { pos: pos, offset: 0u64 },
+        DebError.InvalidRelation { offset: 5u64, reason: .InvalidVersionOperator },
+        DebError.BufferTooSmall { needed: 20u64, capacity: 4u64 },
+    ]
+    let i: u64 = 0u64
+    while i < 9u64 {
+        assert !errs[i].message().is_empty()
+        i += 1u64
+    }
+    assert errs[0u64].position().is_some()
+    assert errs[1u64].position().is_none()
+    assert errs[8u64].position().is_none()
+}
+
+test "deb822_paragraph_iter_from_range_and_push_into" {
+    let raw: str = "Package: skip-me\n\nPackage: keep-me\nVersion: 1.0\n"
+    // Start directly at byte 18 ("Package: keep-me")
+    let pit: ParagraphIter = ParagraphIter.from_range(18u64, raw.len())
+    let .Some(p) = pit.next(raw)? else { assert false; return }
+    assert p.field_count == 2u64
+    assert p.get_field(raw, "package")? is .Some(pf) && pf.eq_value_bytes(raw, "keep-me")
+    assert pit.next(raw)?.is_none()
+
+    let w: Deb822Writer = Deb822Writer.new()
+    w.write_field("Package", "written")
+    w.write_field("Version", "1.0-1")
+    let built: str = w.finish()
+    let doc: Deb822Document = Deb822Document.parse_str(built)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    doc.push_into(mut out)
+    assert out.into_str_lossy() == built
+}

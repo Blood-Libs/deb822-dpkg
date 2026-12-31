@@ -1,0 +1,817 @@
+/// Zero-allocation SIMD streaming scanner, iterators (`ParagraphIter`,
+/// `FieldIter`, `ValueLineIter`), case-insensitive field lookup, summary
+/// scanner, and FNV-1a stream folder for Debian Deb822 control files
+/// (`Packages`, `Sources`, `Release`, `.dsc`, `debian/control`).
+///
+/// Every public type and function in this module is `@derive(Copy)` and runs
+/// with **0 heap allocations** (proven under `@budget(max_heap_allocs: 0)` in
+/// the Blood BIR VM) using SIMD `std.bytes.find_byte` and `std.bytes.is_valid_utf8`.
+namespace deb822_dpkg
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325u64
+const FNV_PRIME: u64 = 0x0100_0000_01b3u64
+
+@inline(always)
+@overflow(wrap)
+priv fn fnv_mix(h: u64, v: u64) -> u64 {
+    (h ^ v) * FNV_PRIME
+}
+
+@inline
+@overflow(wrap)
+priv fn fnv_fold_bytes(h0: u64, bs: [u8]) -> u64 {
+    let h: u64 = h0
+    let i: u64 = 0u64
+    let n: u64 = bs.len()
+    while i < n {
+        h = (h ^ bs[i].to_u64()) * FNV_PRIME
+        i += 1u64
+    }
+    h
+}
+
+/// Return `true` when `b` is horizontal indentation whitespace (`' '` or `'\t'`).
+@inline(always)
+priv fn is_horiz_ws(b: u8) -> bool {
+    b == 0x20u8 || b == 0x09u8
+}
+
+/// Return `true` when `b` is a valid Deb822 field-name character per Debian Policy §5.1
+/// (printable US-ASCII `0x21..=0x7E` excluding `':'`).
+@inline(always)
+pub fn is_valid_field_name_byte(b: u8) -> bool {
+    b >= 0x21u8 && b <= 0x7Eu8 && b != 0x3Au8
+}
+
+/// Return `true` when `b` is a valid initial Deb822 field-name character
+/// (Debian Policy §5.1: printable US-ASCII except `':'`, `'-'`, and `'#'`).
+@inline(always)
+pub fn is_valid_initial_field_name_byte(b: u8) -> bool {
+    is_valid_field_name_byte(b) && b != 0x2Du8 && b != 0x23u8
+}
+
+/// Find the end of the line starting at `pos` inside `[pos, end)`, returning
+/// `(content_end, next_line_pos)` where `content_end` excludes trailing `\r\n` or `\n`.
+@inline(always)
+priv fn scan_line_bounds(data: [u8], pos: u64, end: u64) -> (u64, u64) {
+    let nl: u64 = std.bytes.find_byte(data, pos, end, 0x0Au8)
+    let line_end: u64 = if nl > pos && data[nl - 1u64] == 0x0Du8 { nl - 1u64 } else { nl }
+    let next_p: u64 = if nl < end { nl + 1u64 } else { end }
+    (line_end, next_p)
+}
+
+/// Skip horizontal whitespace (`' '` and `'\t'`) starting at `pos` up to `end`.
+@inline(always)
+priv fn skip_horiz_ws(data: [u8], pos: u64, end: u64) -> u64 {
+    let p: u64 = pos
+    while p < end && is_horiz_ws(data[p]) {
+        p += 1u64
+    }
+    p
+}
+
+/// Zero-allocation byte-span view of a Deb822 paragraph (stanza).
+@derive(Copy, Eq, Show)
+pub struct ParagraphSpan {
+    /// Byte span covering all lines of the paragraph inside the source buffer.
+    pub span: Span
+    /// Total number of fields parsed in this paragraph.
+    pub field_count: u64
+}
+
+/// Zero-allocation byte-span view of a single Deb822 `Field: Value` entry
+/// (including any indented continuation lines). Compact 56-byte `@derive(Copy)` layout.
+@derive(Copy, Eq, Show)
+pub struct FieldSpan {
+    /// Field name byte span (e.g. `"Package"`, `"Description"`).
+    pub name: Span
+    /// Value bytes on the first line after `:` and horizontal whitespace.
+    pub first_line: Span
+    /// End offset of the raw value (end of the last continuation line, excluding EOL).
+    pub raw_end: u64
+    /// End offset of the full field entry (including trailing line ending).
+    pub entry_end: u64
+    /// Number of indented continuation lines belonging to this field.
+    pub continuation_lines: u32
+    /// `true` when the first line contains at least one value byte.
+    pub has_first_line_value: bool
+}
+
+/// Byte span from the start of the first-line value through the end of the last
+/// continuation line (excluding trailing line ending).
+@inline(always)
+pub fn FieldSpan.raw_value(f: FieldSpan) -> Span {
+    Span.new(f.first_line.start, f.raw_end)
+}
+
+/// Full source byte span of this field entry (from key start through final line).
+@inline(always)
+pub fn FieldSpan.full_span(f: FieldSpan) -> Span {
+    Span.new(f.name.start, f.entry_end)
+}
+
+/// Borrow raw field-name bytes from `data`.
+@inline(always)
+pub fn FieldSpan.name_bytes(f: FieldSpan, data: [u8]) -> [u8] from { data } {
+    f.name.slice(data)
+}
+
+/// Return `true` when `f` is a single-line field (no continuation lines).
+@inline(always)
+pub fn FieldSpan.is_single_line(f: FieldSpan) -> bool {
+    f.continuation_lines == 0u32
+}
+
+/// Borrow the single-line value bytes when `f` has no continuation lines
+/// (empty slice for an empty single-line field).
+@inline(always)
+pub fn FieldSpan.single_line_bytes(f: FieldSpan, data: [u8]) -> Option<[u8]> from { data } {
+    if f.continuation_lines == 0u32 {
+        .Some(f.first_line.slice(data))
+    } else {
+        .None
+    }
+}
+
+/// Zero-allocation iterator over the logical value lines of a [[FieldSpan]].
+///
+/// - `next(mut it, data)` strips all leading indentation (`' '` / `'\t'`) from
+///   every continuation line and skips col-0 `#` comments, matching
+///   `deb822-lossless`'s `Entry::value()` token stream identically.
+/// - `next_preserve_indent(mut it, data)` strips at most one leading space/tab
+///   from continuation lines (preserving deeper indentation for Debian Policy
+///   `Description` / multiline fields).
+@derive(Copy, Eq, Show)
+pub struct ValueLineIter {
+    pub pos: u64
+    pub end: u64
+    pub first_line: Span
+    pub emit_first: bool
+    pub first_done: bool
+}
+
+/// Create a [[ValueLineIter]] over all logical value lines of `f`.
+@inline(always)
+pub fn FieldSpan.value_lines(f: FieldSpan) -> ValueLineIter {
+    ValueLineIter {
+        pos: f.first_line.end,
+        end: f.raw_end,
+        first_line: f.first_line,
+        emit_first: f.has_first_line_value,
+        first_done: false,
+    }
+}
+
+/// Advance `it` past the first-line newline into continuation lines.
+@inline
+priv fn advance_past_first_eol(data: [u8], pos: u64, end: u64) -> u64 {
+    let p: u64 = pos
+    if p < end && data[p] == 0x0Du8 {
+        p += 1u64
+    }
+    if p < end && data[p] == 0x0Au8 {
+        p += 1u64
+    }
+    p
+}
+
+/// Yield the next logical value line [[Span]] with all leading continuation
+/// indentation stripped (exact `deb822-lossless` `Entry::value()` semantics).
+@inline
+pub fn ValueLineIter.next(mut it: ValueLineIter, data: [u8]) -> Option<Span> {
+    let lim: u64 = if it.end <= data.len() { it.end } else { data.len() }
+    if !it.first_done {
+        it.first_done = true
+        it.pos = advance_past_first_eol(data, it.pos, lim)
+        if it.emit_first {
+            return .Some(it.first_line)
+        }
+    }
+    while it.pos < lim {
+        let (line_end, next_p): (u64, u64) = scan_line_bounds(data, it.pos, lim)
+        let line_start: u64 = it.pos
+        it.pos = next_p
+        if line_start < line_end && data[line_start] == 0x23u8 {
+            continue
+        }
+        let val_start: u64 = skip_horiz_ws(data, line_start, line_end)
+        if val_start < line_end {
+            return .Some(Span.new(val_start, line_end))
+        }
+    }
+    .None
+}
+
+/// Yield the next logical value line [[Span]] stripping at most one leading
+/// space or tab from continuation lines (Debian Policy §5.6.13 multiline format).
+@inline
+pub fn ValueLineIter.next_preserve_indent(mut it: ValueLineIter, data: [u8]) -> Option<Span> {
+    let lim: u64 = if it.end <= data.len() { it.end } else { data.len() }
+    if !it.first_done {
+        it.first_done = true
+        it.pos = advance_past_first_eol(data, it.pos, lim)
+        if it.emit_first {
+            return .Some(it.first_line)
+        }
+    }
+    while it.pos < lim {
+        let (line_end, next_p): (u64, u64) = scan_line_bounds(data, it.pos, lim)
+        let line_start: u64 = it.pos
+        it.pos = next_p
+        if line_start < line_end && data[line_start] == 0x23u8 {
+            continue
+        }
+        let val_start: u64 = if line_start < line_end && is_horiz_ws(data[line_start]) {
+            line_start + 1u64
+        } else {
+            line_start
+        }
+        return .Some(Span.new(val_start, line_end))
+    }
+    .None
+}
+
+/// Compute `(fnv1a_hash, logical_byte_len)` over `f`'s logical `'\n'`-joined
+/// value (exact parity with `deb822-lossless` `Entry::value()`) with **0 heap
+/// allocations**.
+@inline
+@overflow(wrap)
+pub fn FieldSpan.fold_value_fnv1a(f: FieldSpan, data: [u8], h0: u64) -> (u64, u64) {
+    if f.continuation_lines == 0u32 {
+        if !f.has_first_line_value {
+            return (h0, 0u64)
+        }
+        let bs: [u8] = f.first_line.slice(data)
+        return (fnv_fold_bytes(h0, bs), bs.len())
+    }
+    let h: u64 = h0
+    let total_len: u64 = 0u64
+    let first: bool = true
+    let vit: ValueLineIter = f.value_lines()
+    loop {
+        let .Some(ls) = vit.next(data) else { break }
+        if !first {
+            h = (h ^ 0x0Au64) * FNV_PRIME
+            total_len += 1u64
+        }
+        let bs: [u8] = ls.slice(data)
+        h = fnv_fold_bytes(h, bs)
+        total_len += bs.len()
+        first = false
+    }
+    (h, total_len)
+}
+
+/// Compute the exact logical `'\n'`-joined byte length of `f`'s value with **0
+/// heap allocations** (matching `deb822-lossless` `Entry::value().len()`).
+@inline
+pub fn FieldSpan.value_byte_len(f: FieldSpan, data: [u8]) -> u64 {
+    if f.continuation_lines == 0u32 {
+        return if f.has_first_line_value { f.first_line.len() } else { 0u64 }
+    }
+    let total_len: u64 = 0u64
+    let first: bool = true
+    let vit: ValueLineIter = f.value_lines()
+    loop {
+        let .Some(ls) = vit.next(data) else { break }
+        if !first {
+            total_len += 1u64
+        }
+        total_len += ls.len()
+        first = false
+    }
+    total_len
+}
+
+/// Compare `f`'s logical `'\n'`-joined value against `expected` with **0 heap
+/// allocations**.
+@inline
+pub fn FieldSpan.eq_value_bytes(f: FieldSpan, data: [u8], expected: [u8]) -> bool {
+    if f.continuation_lines == 0u32 {
+        if !f.has_first_line_value {
+            return expected.is_empty()
+        }
+        return std.bytes.eq(f.first_line.slice(data), expected)
+    }
+    let exp_len: u64 = expected.len()
+    let ei: u64 = 0u64
+    let first: bool = true
+    let vit: ValueLineIter = f.value_lines()
+    loop {
+        let .Some(ls) = vit.next(data) else { break }
+        if !first {
+            if ei >= exp_len || expected[ei] != 0x0Au8 {
+                return false
+            }
+            ei += 1u64
+        }
+        let bs: [u8] = ls.slice(data)
+        let bn: u64 = bs.len()
+        if ei + bn > exp_len || !std.bytes.eq(bs, expected[ei..(ei + bn)]) {
+            return false
+        }
+        ei += bn
+        first = false
+    }
+    ei == exp_len
+}
+
+/// Zero-allocation SIMD streaming iterator over paragraphs in a Deb822 document.
+@derive(Copy, Eq, Show)
+pub struct ParagraphIter {
+    pub pos: u64
+    pub end: u64
+    pub utf8_checked: bool
+    pub done: bool
+}
+
+/// Create a [[ParagraphIter]] scanning the full `data` buffer.
+@inline(always)
+pub fn ParagraphIter.new(data: [u8]) -> ParagraphIter {
+    ParagraphIter {
+        pos: 0u64,
+        end: data.len(),
+        utf8_checked: false,
+        done: false,
+    }
+}
+
+/// Create a [[ParagraphIter]] scanning a pre-validated UTF-8 subrange `[start, end)`.
+@inline(always)
+pub fn ParagraphIter.from_range(start: u64, end: u64) -> ParagraphIter {
+    ParagraphIter {
+        pos: start,
+        end: end,
+        utf8_checked: true,
+        done: false,
+    }
+}
+
+/// Validate a Deb822 field name `data[start..colon]`.
+@inline
+priv fn validate_field_name(data: [u8], start: u64, colon: u64) fails { DebError } {
+    if start >= colon || !is_valid_initial_field_name_byte(data[start]) {
+        fail .InvalidFieldName { pos: position_at(data, start), offset: start }
+    }
+    let i: u64 = start + 1u64
+    while i < colon {
+        if !is_valid_field_name_byte(data[i]) {
+            fail .InvalidFieldName { pos: position_at(data, i), offset: i }
+        }
+        i += 1u64
+    }
+}
+
+/// Advance `it` and return the next validated [[ParagraphSpan]] (or `.None` at EOF).
+pub fn ParagraphIter.next(
+    mut it: ParagraphIter,
+    data: [u8],
+) -> Option<ParagraphSpan> fails { DebError } {
+    if it.done {
+        return .None
+    }
+    if !it.utf8_checked {
+        validate_utf8(data)?
+        it.utf8_checked = true
+    }
+    let lim: u64 = if it.end <= data.len() { it.end } else { data.len() }
+
+    // 1. Skip blank lines, whitespace-only separator lines, and top-level `#` comments.
+    while it.pos < lim {
+        let (line_end, next_p): (u64, u64) = scan_line_bounds(data, it.pos, lim)
+        let line_start: u64 = it.pos
+        if line_start == line_end {
+            it.pos = next_p
+            continue
+        }
+        let b0: u8 = data[line_start]
+        if b0 == 0x23u8 {
+            it.pos = next_p
+            continue
+        }
+        if is_horiz_ws(b0) {
+            let non_ws: u64 = skip_horiz_ws(data, line_start, line_end)
+            if non_ws >= line_end {
+                it.pos = next_p
+                continue
+            }
+            fail .UnexpectedIndent { pos: position_at(data, line_start), offset: line_start }
+        }
+        break
+    }
+
+    if it.pos >= lim {
+        it.done = true
+        return .None
+    }
+
+    // 2. Scan paragraph lines until an empty line or EOF.
+    let para_start: u64 = it.pos
+    let para_end: u64 = para_start
+    let field_count: u64 = 0u64
+
+    while it.pos < lim {
+        let (line_end, next_p): (u64, u64) = scan_line_bounds(data, it.pos, lim)
+        let line_start: u64 = it.pos
+        if line_start == line_end {
+            it.pos = next_p
+            break
+        }
+        let b0: u8 = data[line_start]
+        if b0 == 0x23u8 {
+            it.pos = next_p
+            para_end = next_p
+            continue
+        }
+        if is_horiz_ws(b0) {
+            if field_count == 0u64 {
+                fail .UnexpectedIndent { pos: position_at(data, line_start), offset: line_start }
+            }
+            let non_ws: u64 = skip_horiz_ws(data, line_start, line_end)
+            if non_ws >= line_end {
+                fail .EmptyContinuationLine {
+                    pos: position_at(data, line_start),
+                    offset: line_start,
+                }
+            }
+            it.pos = next_p
+            para_end = next_p
+            continue
+        }
+
+        // Field header line: Key: Value
+        let colon: u64 = std.bytes.find_byte(data, line_start, line_end, 0x3Au8)
+        if colon >= line_end {
+            fail .MissingColon { pos: position_at(data, line_start), offset: line_start }
+        }
+        validate_field_name(data, line_start, colon)?
+        field_count += 1u64
+        it.pos = next_p
+        para_end = next_p
+    }
+
+    if field_count == 0u64 {
+        it.done = true
+        return .None
+    }
+    .Some(ParagraphSpan {
+        span: Span.new(para_start, para_end),
+        field_count: field_count,
+    })
+}
+
+/// Zero-allocation iterator over [[FieldSpan]] entries inside a Deb822 paragraph.
+@derive(Copy, Eq, Show)
+pub struct FieldIter {
+    pub pos: u64
+    pub end: u64
+}
+
+/// Create a [[FieldIter]] covering `span`.
+@inline(always)
+pub fn FieldIter.new(span: Span) -> FieldIter {
+    FieldIter { pos: span.start, end: span.end }
+}
+
+/// Create a [[FieldIter]] over all fields of `para`.
+@inline(always)
+pub fn ParagraphSpan.fields(para: ParagraphSpan) -> FieldIter {
+    FieldIter { pos: para.span.start, end: para.span.end }
+}
+
+/// Advance `it` and yield the next [[FieldSpan]] in the paragraph (or `.None`).
+pub fn FieldIter.next(
+    mut it: FieldIter,
+    data: [u8],
+) -> Option<FieldSpan> fails { DebError } {
+    let lim: u64 = if it.end <= data.len() { it.end } else { data.len() }
+
+    // Skip comment lines and blank lines preceding the next field.
+    while it.pos < lim {
+        let (line_end, next_p): (u64, u64) = scan_line_bounds(data, it.pos, lim)
+        if it.pos == line_end || data[it.pos] == 0x23u8 {
+            it.pos = next_p
+            continue
+        }
+        break
+    }
+
+    if it.pos >= lim {
+        return .None
+    }
+
+    let entry_start: u64 = it.pos
+    let (line_end, next_p): (u64, u64) = scan_line_bounds(data, entry_start, lim)
+    if is_horiz_ws(data[entry_start]) {
+        fail .UnexpectedIndent { pos: position_at(data, entry_start), offset: entry_start }
+    }
+    let colon: u64 = std.bytes.find_byte(data, entry_start, line_end, 0x3Au8)
+    if colon >= line_end {
+        fail .MissingColon { pos: position_at(data, entry_start), offset: entry_start }
+    }
+    validate_field_name(data, entry_start, colon)?
+
+    let val_start: u64 = skip_horiz_ws(data, colon + 1u64, line_end)
+    let has_first: bool = val_start < line_end
+    let first_line: Span = Span.new(val_start, line_end)
+    let raw_end: u64 = line_end
+    let entry_end: u64 = next_p
+    let cont_lines: u32 = 0u32
+    it.pos = next_p
+
+    // Consume indented continuation lines (and comments embedded between them).
+    while it.pos < lim {
+        let (c_end, c_next): (u64, u64) = scan_line_bounds(data, it.pos, lim)
+        if it.pos == c_end {
+            break
+        }
+        let b0: u8 = data[it.pos]
+        if is_horiz_ws(b0) {
+            let non_ws: u64 = skip_horiz_ws(data, it.pos, c_end)
+            if non_ws >= c_end {
+                fail .EmptyContinuationLine {
+                    pos: position_at(data, it.pos),
+                    offset: it.pos,
+                }
+            }
+            cont_lines += 1u32
+            raw_end = c_end
+            entry_end = c_next
+            it.pos = c_next
+            continue
+        }
+        if b0 == 0x23u8 {
+            // Only absorb comment lines that precede another continuation line.
+            let probe: u64 = c_next
+            let has_more_cont: bool = false
+            while probe < lim {
+                let (p_end, p_next): (u64, u64) = scan_line_bounds(data, probe, lim)
+                if probe == p_end {
+                    break
+                }
+                if data[probe] == 0x23u8 {
+                    probe = p_next
+                    continue
+                }
+                if is_horiz_ws(data[probe]) {
+                    has_more_cont = true
+                }
+                break
+            }
+            if has_more_cont {
+                it.pos = c_next
+                continue
+            }
+            break
+        }
+        break
+    }
+
+    .Some(FieldSpan {
+        name: Span.new(entry_start, colon),
+        first_line: first_line,
+        raw_end: raw_end,
+        entry_end: entry_end,
+        continuation_lines: cont_lines,
+        has_first_line_value: has_first,
+    })
+}
+
+/// Look up the first field in `para` matching `name` (ASCII case-insensitive)
+/// with **0 heap allocations**.
+@inline
+pub fn ParagraphSpan.get_field(
+    para: ParagraphSpan,
+    data: [u8],
+    name: [u8],
+) -> Option<FieldSpan> fails { DebError } {
+    let fit: FieldIter = para.fields()
+    loop {
+        let .Some(f) = fit.next(data)? else { break }
+        if f.name.eq_ignore_ascii_case(data, name) {
+            return .Some(f)
+        }
+    }
+    .None
+}
+
+/// Zero-allocation structural summary produced by [[scan_deb822_summary]].
+@derive(Copy, Eq, Show)
+pub struct Deb822Summary {
+    pub paragraph_count: u64
+    pub field_count: u64
+    pub continuation_line_count: u64
+    pub comment_line_count: u64
+    pub version_count: u64
+}
+
+/// Scan a Deb822 document in one zero-allocation pass, validating UTF-8,
+/// syntax, and any `Version` fields encountered.
+pub fn scan_deb822_summary(data: [u8]) -> Deb822Summary fails { DebError } {
+    validate_utf8(data)?
+    let n: u64 = data.len()
+
+    // Count top-level and embedded comment lines in a single SIMD newline scan.
+    let comment_lines: u64 = 0u64
+    let scan_p: u64 = 0u64
+    while scan_p < n {
+        let (le, np): (u64, u64) = scan_line_bounds(data, scan_p, n)
+        if scan_p < le && data[scan_p] == 0x23u8 {
+            comment_lines += 1u64
+        }
+        scan_p = np
+    }
+
+    let para_count: u64 = 0u64
+    let field_count: u64 = 0u64
+    let cont_count: u64 = 0u64
+    let ver_count: u64 = 0u64
+
+    let pit: ParagraphIter = ParagraphIter.from_range(0u64, n)
+    loop {
+        let .Some(para) = pit.next(data)? else { break }
+        para_count += 1u64
+        let fit: FieldIter = para.fields()
+        loop {
+            let .Some(f) = fit.next(data)? else { break }
+            field_count += 1u64
+            cont_count += f.continuation_lines.to_u64()
+            if f.name.eq_ignore_ascii_case(data, "Version") && f.is_single_line() && f.has_first_line_value {
+                let _ = parse_version_view_span(data, f.first_line)?
+                ver_count += 1u64
+            }
+        }
+    }
+
+    Deb822Summary {
+        paragraph_count: para_count,
+        field_count: field_count,
+        continuation_line_count: cont_count,
+        comment_line_count: comment_lines,
+        version_count: ver_count,
+    }
+}
+
+/// Convert an [[Ordering]] into a portable non-zero code (`1` = Less, `2` = Equal, `3` = Greater).
+@inline(always)
+priv fn ord_code(o: Ordering) -> u64 {
+    match o {
+        .Less => 1u64,
+        .Equal => 2u64,
+        .Greater => 3u64,
+    }
+}
+
+/// Zero-allocation FNV-1a stream folder returning `(checksum, paragraph_count)`.
+///
+/// Exercises full Deb822 field parsing (`Entry::value()` semantics),
+/// case-insensitive key detection (`Package`, `Version`, `Description`), strict
+/// `dpkg` version parsing, and pairwise + baseline `dpkg` version comparisons
+/// against 3 fixed reference versions (`"1.0~rc1"`, `"1:2.0+dfsg-1"`,
+/// `"2:5.10.0-1~bpo12+1"`).
+///
+/// Proven at `@budget(max_heap_allocs: 0)` in the Blood BIR VM.
+@overflow(wrap)
+pub fn fold_deb822_stream_counted(data: [u8], h0: u64) -> (u64, u64) fails { DebError } {
+    validate_utf8(data)?
+    let n: u64 = data.len()
+
+    let ref0_s: str = "1.0~rc1"
+    let ref1_s: str = "1:2.0+dfsg-1"
+    let ref2_s: str = "2:5.10.0-1~bpo12+1"
+    let ref0: DebVersionView = parse_version_view(ref0_s)?
+    let ref1: DebVersionView = parse_version_view(ref1_s)?
+    let ref2: DebVersionView = parse_version_view(ref2_s)?
+
+    let h: u64 = h0
+    let para_count: u64 = 0u64
+    let total_fields: u64 = 0u64
+    let ver_lt: u64 = 0u64
+    let ver_eq: u64 = 0u64
+    let ver_gt: u64 = 0u64
+    let has_prev_ver: bool = false
+    let prev_ver: DebVersionView = DebVersionView {
+        epoch: .None,
+        upstream: Span.empty(0u64),
+        revision: .None,
+    }
+
+    let pit: ParagraphIter = ParagraphIter.from_range(0u64, n)
+    loop {
+        let .Some(para) = pit.next(data)? else { break }
+        para_count += 1u64
+        let hp: u64 = FNV_OFFSET
+        let fc: u64 = 0u64
+        let has_pkg: bool = false
+        let has_desc: bool = false
+        let has_ver: bool = false
+        let ver_span: Span = Span.empty(0u64)
+
+        let fit: FieldIter = para.fields()
+        loop {
+            let .Some(f) = fit.next(data)? else { break }
+            fc += 1u64
+            let key_bs: [u8] = f.name.slice(data)
+            hp = fnv_mix(hp, key_bs.len())
+            hp = fnv_fold_bytes(hp, key_bs)
+
+            let vlen: u64 = f.value_byte_len(data)
+            hp = fnv_mix(hp, vlen)
+            let (hp2, _): (u64, u64) = f.fold_value_fnv1a(data, hp)
+            hp = hp2
+
+            if !has_pkg && eq_ignore_ascii_case_bytes(key_bs, "package") {
+                has_pkg = true
+            } else if !has_ver && eq_ignore_ascii_case_bytes(key_bs, "version") {
+                if !f.is_single_line() || !f.has_first_line_value {
+                    fail .InvalidVersion { offset: f.first_line.start, reason: .Empty }
+                }
+                has_ver = true
+                ver_span = f.first_line
+            } else if !has_desc && eq_ignore_ascii_case_bytes(key_bs, "description") {
+                has_desc = true
+            }
+        }
+
+        if has_ver {
+            let vv: DebVersionView = parse_version_view_span(data, ver_span)?
+            let epoch_flag: u64 = if vv.epoch.is_some() { 1u64 } else { 0u64 }
+            let native_flag: u64 = if vv.is_native() { 1u64 } else { 0u64 }
+            hp = fnv_mix(hp, (epoch_flag << 1u64) | native_flag)
+            hp = fnv_mix(hp, vv.epoch_or_zero().to_u64())
+
+            let up_bs: [u8] = vv.upstream.slice(data)
+            hp = fnv_mix(hp, up_bs.len())
+            hp = fnv_fold_bytes(hp, up_bs)
+
+            if vv.revision is .Some(r) {
+                let rev_bs: [u8] = r.slice(data)
+                hp = fnv_mix(hp, 1u64)
+                hp = fnv_mix(hp, rev_bs.len())
+                hp = fnv_fold_bytes(hp, rev_bs)
+            } else {
+                hp = fnv_mix(hp, 0u64)
+            }
+
+            if has_prev_ver {
+                let o_prev: Ordering = cmp_version_views(vv, data, prev_ver, data)
+                hp = fnv_mix(hp, ord_code(o_prev))
+                match o_prev {
+                    .Less => { ver_lt += 1u64 },
+                    .Equal => { ver_eq += 1u64 },
+                    .Greater => { ver_gt += 1u64 },
+                }
+            }
+
+            let o0: Ordering = cmp_version_views(vv, data, ref0, ref0_s)
+            hp = fnv_mix(hp, ord_code(o0))
+            match o0 {
+                .Less => { ver_lt += 1u64 },
+                .Equal => { ver_eq += 1u64 },
+                .Greater => { ver_gt += 1u64 },
+            }
+
+            let o1: Ordering = cmp_version_views(vv, data, ref1, ref1_s)
+            hp = fnv_mix(hp, ord_code(o1))
+            match o1 {
+                .Less => { ver_lt += 1u64 },
+                .Equal => { ver_eq += 1u64 },
+                .Greater => { ver_gt += 1u64 },
+            }
+
+            let o2: Ordering = cmp_version_views(vv, data, ref2, ref2_s)
+            hp = fnv_mix(hp, ord_code(o2))
+            match o2 {
+                .Less => { ver_lt += 1u64 },
+                .Equal => { ver_eq += 1u64 },
+                .Greater => { ver_gt += 1u64 },
+            }
+
+            prev_ver = vv
+            has_prev_ver = true
+        }
+
+        let meta_bits: u64 = (if has_pkg { 1u64 } else { 0u64 })
+            | (if has_ver { 2u64 } else { 0u64 })
+            | (if has_desc { 4u64 } else { 0u64 })
+        hp = fnv_mix(hp, meta_bits)
+
+        total_fields += fc
+        h = fnv_mix(h, fc)
+        h = fnv_mix(h, hp)
+    }
+
+    h = fnv_mix(h, para_count)
+    h = fnv_mix(h, total_fields)
+    h = fnv_mix(h, ver_lt)
+    h = fnv_mix(h, ver_eq)
+    (fnv_mix(h, ver_gt), para_count)
+}
+
+/// Zero-allocation FNV-1a stream folder returning the folded checksum directly.
+@inline
+@overflow(wrap)
+pub fn fold_deb822_stream(data: [u8], h0: u64) -> u64 fails { DebError } {
+    let (h, _): (u64, u64) = fold_deb822_stream_counted(data, h0)?
+    h
+}

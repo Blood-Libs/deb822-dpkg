@@ -1,0 +1,722 @@
+/// Zero-allocation Debian `dpkg` version parser, validator, arbitrary-precision
+/// `verrevcmp` comparator, and formatter per Debian Policy Manual §5.6.12
+/// (100% parity with `dpkg --compare-versions` and `debversion 0.5.7`).
+///
+/// All view-based functions (`parse_version_view`, `parse_version_view_span`,
+/// `verrevcmp_bytes`, `cmp_version_views`, `cmp_version_str`, `is_native_package`,
+/// and `format_version_into`) execute with **0 heap allocations** (proven under
+/// `@budget(max_heap_allocs: 0)` in the Blood BIR VM), including arbitrary-length
+/// numeric segments without BigInt heap allocation.
+namespace deb822_dpkg
+
+/// Return `true` when `b` is an ASCII decimal digit `'0'..='9'`.
+@inline(always)
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 0x30u8 && b <= 0x39u8
+}
+
+/// Return `true` when `b` is an ASCII letter `'A'..='Z'` or `'a'..='z'`.
+@inline(always)
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 0x41u8 && b <= 0x5Au8) || (b >= 0x61u8 && b <= 0x7Au8)
+}
+
+/// Return `true` when `b` is allowed in `upstream_version` per Debian Policy §5.6.12
+/// (`[A-Za-z0-9.+:~-]`, plus `_` when `lenient == true`).
+@inline(always)
+priv fn is_valid_upstream_byte(b: u8, lenient: bool) -> bool {
+    is_ascii_digit(b)
+        || is_ascii_alpha(b)
+        || b == 0x2Eu8 // '.'
+        || b == 0x2Bu8 // '+'
+        || b == 0x3Au8 // ':'
+        || b == 0x7Eu8 // '~'
+        || b == 0x2Du8 // '-'
+        || (lenient && b == 0x5Fu8) // '_'
+}
+
+/// Return `true` when `b` is allowed in `debian_revision` per Debian Policy §5.6.12
+/// (`[A-Za-z0-9+.~]`, plus `_` when `lenient == true`).
+@inline(always)
+priv fn is_valid_revision_byte(b: u8, lenient: bool) -> bool {
+    is_ascii_digit(b)
+        || is_ascii_alpha(b)
+        || b == 0x2Eu8 // '.'
+        || b == 0x2Bu8 // '+'
+        || b == 0x7Eu8 // '~'
+        || (lenient && b == 0x5Fu8) // '_'
+}
+
+/// `dpkg` `order(c)` weight for non-digit characters (Debian Policy §5.6.12):
+/// - `'~'` -> `-1` (sorts before everything, including end-of-part `0`)
+/// - end-of-part -> `0` (handled by caller)
+/// - `'A'..'Z'`, `'a'..'z'` -> ASCII code point (`65..90`, `97..122`)
+/// - all other non-digits -> ASCII code point `+ 256` (sorts after all letters)
+@inline(always)
+priv fn dpkg_char_order(b: u8) -> i32 {
+    if b == 0x7Eu8 {
+        -1i32
+    } else if is_ascii_alpha(b) {
+        b.to_i32()
+    } else {
+        b.to_i32() + 256i32
+    }
+}
+
+/// Exact `dpkg` `verrevcmp` byte-slice comparison (Debian Policy §5.6.12).
+///
+/// Compares alternating non-digit segments (under `~ < end < letters < non-letters`)
+/// and arbitrary-length decimal digit runs (ignoring leading zeros, zero-alloc).
+@inline
+pub fn verrevcmp_bytes(a: [u8], b: [u8]) -> Ordering {
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    let ia: u64 = 0u64
+    let ib: u64 = 0u64
+
+    while ia < na || ib < nb {
+        // 1. Compare non-digit prefix character-by-character.
+        while (ia < na && !is_ascii_digit(a[ia])) || (ib < nb && !is_ascii_digit(b[ib])) {
+            let ac: i32 = if ia < na && !is_ascii_digit(a[ia]) {
+                let c: i32 = dpkg_char_order(a[ia])
+                ia += 1u64
+                c
+            } else {
+                0i32
+            }
+            let bc: i32 = if ib < nb && !is_ascii_digit(b[ib]) {
+                let c: i32 = dpkg_char_order(b[ib])
+                ib += 1u64
+                c
+            } else {
+                0i32
+            }
+            if ac != bc {
+                return if ac < bc { .Less } else { .Greater }
+            }
+        }
+
+        // 2. Skip leading ASCII zeros in both numeric segments.
+        while ia < na && a[ia] == 0x30u8 {
+            ia += 1u64
+        }
+        while ib < nb && b[ib] == 0x30u8 {
+            ib += 1u64
+        }
+
+        // 3. Compare remaining significant digits without overflow or heap allocation.
+        let first_diff: i32 = 0i32
+        while ia < na && is_ascii_digit(a[ia]) && ib < nb && is_ascii_digit(b[ib]) {
+            if first_diff == 0i32 && a[ia] != b[ib] {
+                first_diff = a[ia].to_i32() - b[ib].to_i32()
+            }
+            ia += 1u64
+            ib += 1u64
+        }
+        // Whichever digit run is longer is strictly larger numerically.
+        if ia < na && is_ascii_digit(a[ia]) {
+            return .Greater
+        }
+        if ib < nb && is_ascii_digit(b[ib]) {
+            return .Less
+        }
+        if first_diff != 0i32 {
+            return if first_diff < 0i32 { .Less } else { .Greater }
+        }
+    }
+
+    .Equal
+}
+
+/// Zero-allocation parsed view of a Debian `dpkg` version `[epoch:]upstream[-revision]`.
+///
+/// `upstream` and `revision` store byte spans into the caller's source buffer.
+@derive(Copy, Eq, Show)
+pub struct DebVersionView {
+    /// Optional numeric epoch (`0` when absent).
+    pub epoch: Option<u32>
+    /// Byte span of the upstream version component.
+    pub upstream: Span
+    /// Optional byte span of the Debian revision component (after the last `'-'`).
+    pub revision: Option<Span>
+}
+
+/// Return the explicit epoch or `0` when omitted.
+@inline(always)
+pub fn DebVersionView.epoch_or_zero(v: DebVersionView) -> u32 {
+    if v.epoch is .Some(e) { e } else { 0u32 }
+}
+
+/// Return `true` when `v` represents a Debian native package (no `-revision`).
+@inline(always)
+pub fn DebVersionView.is_native(v: DebVersionView) -> bool {
+    v.revision.is_none()
+}
+
+/// Zero-allocation top-level helper checking whether `v` is a Debian native package.
+@inline(always)
+pub fn is_native_package(v: DebVersionView) -> bool {
+    v.revision.is_none()
+}
+
+/// Borrow the upstream version byte slice of `v` from `data`.
+@inline(always)
+pub fn DebVersionView.upstream_bytes(v: DebVersionView, data: [u8]) -> [u8] from { data } {
+    v.upstream.slice(data)
+}
+
+/// Borrow the optional Debian revision byte slice of `v` from `data`.
+@inline(always)
+pub fn DebVersionView.revision_bytes(v: DebVersionView, data: [u8]) -> Option<[u8]> from { data } {
+    if v.revision is .Some(r) { .Some(r.slice(data)) } else { .None }
+}
+
+/// Decimal digit count of a `u32` value (used for exact buffer sizing).
+@inline
+priv fn u32_decimal_len(n: u32) -> u64 {
+    if n < 10u32 {
+        1u64
+    } else if n < 100u32 {
+        2u64
+    } else if n < 1000u32 {
+        3u64
+    } else if n < 10000u32 {
+        4u64
+    } else if n < 100000u32 {
+        5u64
+    } else if n < 1000000u32 {
+        6u64
+    } else if n < 10000000u32 {
+        7u64
+    } else if n < 100000000u32 {
+        8u64
+    } else if n < 1000000000u32 {
+        9u64
+    } else {
+        10u64
+    }
+}
+
+/// Write `val` in base-10 ASCII into `dst[at..]` and return the updated offset.
+@inline
+priv fn write_u32_ascii(mut dst: [u8], at: u64, val: u32) -> u64 {
+    let digits: u64 = u32_decimal_len(val)
+    let rem: u32 = val
+    let pos: u64 = at + digits
+    loop {
+        pos -= 1u64
+        let d: u32 = rem % 10u32
+        dst[pos] = 0x30u8 + d.to_u8()
+        rem /= 10u32
+        if rem == 0u32 {
+            break
+        }
+    }
+    at + digits
+}
+
+/// Compute the exact formatted byte length of `v` (`[epoch:]upstream[-revision]`).
+@inline
+pub fn DebVersionView.formatted_len(v: DebVersionView) -> u64 {
+    let n: u64 = v.upstream.len()
+    if v.epoch is .Some(e) {
+        n += u32_decimal_len(e) + 1u64
+    }
+    if v.revision is .Some(r) {
+        n += 1u64 + r.len()
+    }
+    n
+}
+
+/// Format `v` (referencing `src`) directly into `dst` with **0 heap allocations**.
+/// Returns the number of bytes written.
+@inline
+pub fn format_version_into(v: DebVersionView, src: [u8], mut dst: [u8]) -> u64 fails { DebError } {
+    let needed: u64 = v.formatted_len()
+    if needed > dst.len() {
+        fail .BufferTooSmall { needed: needed, capacity: dst.len() }
+    }
+    let p: u64 = 0u64
+    if v.epoch is .Some(e) {
+        p = write_u32_ascii(mut dst, p, e)
+        dst[p] = 0x3Au8 // ':'
+        p += 1u64
+    }
+    let up: [u8] = v.upstream.slice(src)
+    let i: u64 = 0u64
+    while i < up.len() {
+        dst[p] = up[i]
+        p += 1u64
+        i += 1u64
+    }
+    if v.revision is .Some(r) {
+        dst[p] = 0x2Du8 // '-'
+        p += 1u64
+        let rev: [u8] = r.slice(src)
+        let ri: u64 = 0u64
+        while ri < rev.len() {
+            dst[p] = rev[ri]
+            p += 1u64
+            ri += 1u64
+        }
+    }
+    p
+}
+
+/// Internal parser supporting both strict Debian Policy §5.6.12 and lenient modes.
+@inline
+priv fn parse_version_view_impl(
+    data: [u8],
+    span: Span,
+    lenient: bool,
+) -> DebVersionView fails { DebError } {
+    let n: u64 = data.len()
+    let start: u64 = if span.start <= n { span.start } else { n }
+    let end: u64 = if span.end <= n { span.end } else { n }
+    if start >= end {
+        fail .InvalidVersion { offset: start, reason: .Empty }
+    }
+
+    // 1. Optional numeric epoch before the first ':'.
+    let colon: u64 = std.bytes.find_byte(data, start, end, 0x3Au8)
+    let epoch: Option<u32> = .None
+    let up_start: u64 = start
+
+    if colon < end {
+        if colon == start {
+            fail .InvalidVersion { offset: start, reason: .EmptyEpoch }
+        }
+        let acc: u64 = 0u64
+        let i: u64 = start
+        while i < colon {
+            let b: u8 = data[i]
+            if !is_ascii_digit(b) {
+                if i == start {
+                    fail .InvalidVersion { offset: i, reason: .InvalidEpochChar }
+                }
+                fail .InvalidVersion { offset: colon, reason: .ColonWithoutEpoch }
+            }
+            acc = acc * 10u64 + (b - 0x30u8).to_u64()
+            if acc > 0xFFFF_FFFFu64 {
+                fail .EpochOverflow { offset: start }
+            }
+            i += 1u64
+        }
+        epoch = .Some(acc.to_u32())
+        up_start = colon + 1u64
+    }
+
+    if up_start >= end {
+        fail .InvalidVersion { offset: up_start, reason: .EmptyUpstream }
+    }
+
+    // 2. Optional debian_revision after the last '-'.
+    let dash_opt: Option<u64> = std.bytes.rfind_byte(data[up_start..end], 0x2Du8)
+    let up_end: u64 = end
+    let revision: Option<Span> = .None
+
+    if dash_opt is .Some(rel_dash) {
+        let dash: u64 = up_start + rel_dash
+        up_end = dash
+        let rev_start: u64 = dash + 1u64
+        if rev_start >= end {
+            fail .InvalidVersion { offset: dash, reason: .EmptyRevision }
+        }
+        revision = .Some(Span.new(rev_start, end))
+    }
+
+    // 3. Validate upstream_version.
+    if up_start >= up_end {
+        fail .InvalidVersion { offset: up_start, reason: .EmptyUpstream }
+    }
+    if !lenient && !is_ascii_digit(data[up_start]) {
+        fail .InvalidVersion { offset: up_start, reason: .UpstreamMustStartWithDigit }
+    }
+    let u: u64 = up_start
+    while u < up_end {
+        let b: u8 = data[u]
+        if !is_valid_upstream_byte(b, lenient) {
+            fail .InvalidVersion { offset: u, reason: .InvalidUpstreamChar }
+        }
+        if b == 0x3Au8 && epoch.is_none() {
+            fail .InvalidVersion { offset: u, reason: .ColonWithoutEpoch }
+        }
+        if b == 0x2Du8 && revision.is_none() {
+            fail .InvalidVersion { offset: u, reason: .HyphenWithoutRevision }
+        }
+        u += 1u64
+    }
+
+    // 4. Validate debian_revision when present.
+    if revision is .Some(r) {
+        let rp: u64 = r.start
+        while rp < r.end {
+            if !is_valid_revision_byte(data[rp], lenient) {
+                fail .InvalidVersion { offset: rp, reason: .InvalidRevisionChar }
+            }
+            rp += 1u64
+        }
+    }
+
+    DebVersionView {
+        epoch: epoch,
+        upstream: Span.new(up_start, up_end),
+        revision: revision,
+    }
+}
+
+/// Strictly parse and validate a `dpkg` version within `data[span.start..span.end]`
+/// per Debian Policy Manual §5.6.12 with **0 heap allocations**.
+@inline
+pub fn parse_version_view_span(data: [u8], span: Span) -> DebVersionView fails { DebError } {
+    parse_version_view_impl(data, span, false)?
+}
+
+/// Strictly parse and validate a `dpkg` version slice per Debian Policy Manual §5.6.12
+/// with **0 heap allocations**.
+@inline
+pub fn parse_version_view(data: [u8]) -> DebVersionView fails { DebError } {
+    parse_version_view_impl(data, Span.new(0u64, data.len()), false)?
+}
+
+/// Leniently parse a `dpkg` version slice (allows `_` and non-digit upstream start,
+/// matching `debversion::Version::parse_lenient`) with **0 heap allocations**.
+@inline
+pub fn parse_version_view_lenient(data: [u8]) -> DebVersionView fails { DebError } {
+    parse_version_view_impl(data, Span.new(0u64, data.len()), true)?
+}
+
+/// Compare two parsed [[DebVersionView]] values using exact `dpkg` ordering
+/// (`epoch` -> `upstream` -> `revision`, where missing epoch = `0` and missing
+/// revision = `""` / `"0"`) with **0 heap allocations**.
+@inline
+pub fn cmp_version_views(
+    a: DebVersionView,
+    a_buf: [u8],
+    b: DebVersionView,
+    b_buf: [u8],
+) -> Ordering {
+    let ae: u32 = a.epoch_or_zero()
+    let be: u32 = b.epoch_or_zero()
+    if ae < be {
+        return .Less
+    }
+    if ae > be {
+        return .Greater
+    }
+
+    let up_ord: Ordering = verrevcmp_bytes(a.upstream.slice(a_buf), b.upstream.slice(b_buf))
+    if up_ord != .Equal {
+        return up_ord
+    }
+
+    if a.revision.is_none() && b.revision.is_none() {
+        return .Equal
+    }
+    let a_rev: [u8] = if a.revision is .Some(ra) { ra.slice(a_buf) } else { [] }
+    let b_rev: [u8] = if b.revision is .Some(rb) { rb.slice(b_buf) } else { [] }
+    verrevcmp_bytes(a_rev, b_rev)
+}
+
+/// Parse and compare two Debian version byte slices/strings in one zero-alloc call
+/// (strict Debian Policy §5.6.12).
+@inline
+pub fn cmp_version_str(a: [u8], b: [u8]) -> Ordering fails { DebError } {
+    let va: DebVersionView = parse_version_view(a)?
+    let vb: DebVersionView = parse_version_view(b)?
+    cmp_version_views(va, a, vb, b)
+}
+
+// ---------------------------------------------------------------------------
+// Owned `DebVersion` (full parity with `debversion 0.5.7`)
+// ---------------------------------------------------------------------------
+
+/// Owned Debian `dpkg` version `[epoch:]upstream[-revision]`.
+///
+/// Structural `==` compares exact fields (`epoch`, `upstream`, `revision`);
+/// use `DebVersion.cmp` / `DebVersion.eq_dpkg` for Debian Policy equivalence
+/// (e.g. `0:1.0-0` == `1.0` and `1.00` == `1.0`).
+@derive(Eq, Show)
+pub struct DebVersion {
+    pub epoch: Option<u32>
+    pub upstream: str
+    pub revision: Option<str>
+}
+
+/// Construct an owned [[DebVersion]] from validated components.
+pub fn DebVersion.new(epoch: Option<u32>, upstream: str, revision: Option<str>) -> DebVersion {
+    let rev_owned: Option<str> = if revision is .Some(r) { .Some(r.clone()) } else { .None }
+    DebVersion {
+        epoch: epoch,
+        upstream: upstream.clone(),
+        revision: move rev_owned,
+    }
+}
+
+/// Materialize a [[DebVersionView]] referencing `data` into an owned [[DebVersion]].
+pub fn DebVersionView.to_owned(v: DebVersionView, data: [u8]) -> DebVersion {
+    let up: str = slice_to_str(v.upstream.slice(data))
+    let rev: Option<str> = if v.revision is .Some(r) {
+        .Some(slice_to_str(r.slice(data)))
+    } else {
+        .None
+    }
+    DebVersion {
+        epoch: v.epoch,
+        upstream: move up,
+        revision: move rev,
+    }
+}
+
+/// Strictly parse an owned [[DebVersion]] from raw bytes (Debian Policy §5.6.12).
+pub fn DebVersion.parse_bytes(data: [u8]) -> DebVersion fails { DebError } {
+    let view_v: DebVersionView = parse_version_view(data)?
+    view_v.to_owned(data)
+}
+
+/// Strictly parse an owned [[DebVersion]] from a string (Debian Policy §5.6.12).
+pub fn DebVersion.parse(s: str) -> DebVersion fails { DebError } {
+    DebVersion.parse_bytes(s)?
+}
+
+/// Leniently parse an owned [[DebVersion]] (allows `_` and non-digit upstream start).
+pub fn DebVersion.parse_lenient(s: str) -> DebVersion fails { DebError } {
+    let view_v: DebVersionView = parse_version_view_lenient(s)?
+    view_v.to_owned(s)
+}
+
+/// Return the explicit epoch or `0` when omitted.
+@inline(always)
+pub fn DebVersion.epoch_or_zero(v: DebVersion) -> u32 {
+    if v.epoch is .Some(e) { e } else { 0u32 }
+}
+
+/// Return `true` when `v` is a Debian native package (no `-revision`).
+@inline(always)
+pub fn DebVersion.is_native(v: DebVersion) -> bool {
+    v.revision.is_none()
+}
+
+/// Compare two owned [[DebVersion]] values using exact `dpkg` ordering.
+@inline
+pub fn DebVersion.cmp(a: DebVersion, b: DebVersion) -> Ordering {
+    let ae: u32 = a.epoch_or_zero()
+    let be: u32 = b.epoch_or_zero()
+    if ae < be {
+        return .Less
+    }
+    if ae > be {
+        return .Greater
+    }
+    let up_ord: Ordering = verrevcmp_bytes(a.upstream, b.upstream)
+    if up_ord != .Equal {
+        return up_ord
+    }
+    if a.revision.is_none() && b.revision.is_none() {
+        return .Equal
+    }
+    let a_rev: [u8] = if a.revision is .Some(ra) { ra } else { [] }
+    let b_rev: [u8] = if b.revision is .Some(rb) { rb } else { [] }
+    verrevcmp_bytes(a_rev, b_rev)
+}
+
+/// Return `true` when `a` and `b` are equivalent under `dpkg --compare-versions`.
+@inline(always)
+pub fn DebVersion.eq_dpkg(a: DebVersion, b: DebVersion) -> bool {
+    a.cmp(b) == .Equal
+}
+
+/// Return `true` when `a < b` under `dpkg` ordering.
+@inline(always)
+pub fn DebVersion.lt(a: DebVersion, b: DebVersion) -> bool {
+    a.cmp(b) == .Less
+}
+
+/// Return `true` when `a <= b` under `dpkg` ordering.
+@inline(always)
+pub fn DebVersion.le(a: DebVersion, b: DebVersion) -> bool {
+    a.cmp(b) != .Greater
+}
+
+/// Return `true` when `a > b` under `dpkg` ordering.
+@inline(always)
+pub fn DebVersion.gt(a: DebVersion, b: DebVersion) -> bool {
+    a.cmp(b) == .Greater
+}
+
+/// Return `true` when `a >= b` under `dpkg` ordering.
+@inline(always)
+pub fn DebVersion.ge(a: DebVersion, b: DebVersion) -> bool {
+    a.cmp(b) != .Less
+}
+
+/// Parse trailing numeric suffix after `marker` (e.g. `"+b"` or `"+nmu"`).
+priv fn parse_marker_suffix(s: [u8], marker: [u8]) -> Option<u64> {
+    let n: u64 = s.len()
+    let m: u64 = marker.len()
+    if m == 0u64 || n <= m {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i + m < n {
+        if std.bytes.eq(s[i..(i + m)], marker) {
+            let p: u64 = i + m
+            let acc: u64 = 0u64
+            let valid: bool = true
+            while p < n {
+                if !is_ascii_digit(s[p]) {
+                    valid = false
+                    break
+                }
+                if acc > 1_000_000_000_000_000_000u64 {
+                    valid = false
+                    break
+                }
+                acc = acc * 10u64 + (s[p] - 0x30u8).to_u64()
+                p += 1u64
+            }
+            if valid {
+                return .Some(acc)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Return the binNMU count (`+bN`) if this version is a binary-only NMU.
+pub fn DebVersion.bin_nmu_count(v: DebVersion) -> Option<u64> {
+    if v.revision is .Some(r) {
+        parse_marker_suffix(r, "+b")
+    } else {
+        parse_marker_suffix(v.upstream, "+b")
+    }
+}
+
+/// Return `true` when this version carries a `+bN` binNMU suffix.
+@inline(always)
+pub fn DebVersion.is_bin_nmu(v: DebVersion) -> bool {
+    v.bin_nmu_count().is_some()
+}
+
+/// Return the sourceful NMU count (`+nmuN`) if present.
+pub fn DebVersion.nmu_count(v: DebVersion) -> Option<u64> {
+    if v.revision is .Some(r) {
+        parse_marker_suffix(r, "+nmu")
+    } else {
+        parse_marker_suffix(v.upstream, "+nmu")
+    }
+}
+
+/// Return `true` when this version carries a `+nmuN` sourceful NMU suffix.
+@inline(always)
+pub fn DebVersion.is_nmu(v: DebVersion) -> bool {
+    v.nmu_count().is_some()
+}
+
+/// Drop redundant leading `'0'` bytes while followed by another ASCII digit
+/// (matching `debversion::drop_leading_zeroes`).
+priv fn drop_leading_zeroes_str(s: str) -> str {
+    let n: u64 = s.len()
+    let start: u64 = 0u64
+    while start + 1u64 < n && s.byte(start) == 0x30u8 && is_ascii_digit(s.byte(start + 1u64)) {
+        start += 1u64
+    }
+    if start == 0u64 {
+        s.clone()
+    } else {
+        s[start..n].clone()
+    }
+}
+
+/// Return `true` when every byte of `s` is `'0'`.
+priv fn is_all_zeros(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) != 0x30u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Return canonicalized version (strips epoch `0`, leading zeros in upstream
+/// and revision, and drops all-zero revisions like `-0` / `-000`).
+pub fn DebVersion.canonicalize(v: DebVersion) -> DebVersion {
+    let epoch: Option<u32> = match v.epoch {
+        .Some(0u32) => .None,
+        other => other,
+    }
+    let upstream: str = drop_leading_zeroes_str(v.upstream)
+    let revision: Option<str> = if v.revision is .Some(r) {
+        if is_all_zeros(r) {
+            .None
+        } else {
+            .Some(drop_leading_zeroes_str(r))
+        }
+    } else {
+        .None
+    }
+    DebVersion {
+        epoch: epoch,
+        upstream: move upstream,
+        revision: move revision,
+    }
+}
+
+/// Format `v` as a canonical Debian version string `[epoch:]upstream[-revision]`.
+pub fn DebVersion.to_str(v: DebVersion) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(v.upstream.len() + 16u64)
+    if v.epoch is .Some(e) {
+        out.push_u64(e.to_u64())
+        out.push_byte(0x3Au8)
+    }
+    out.push_str(v.upstream)
+    if v.revision is .Some(r) {
+        out.push_byte(0x2Du8)
+        out.push_str(r)
+    }
+    out.into_str_lossy()
+}
+
+/// Format `v` directly into `dst` with **0 heap allocations**.
+@inline
+pub fn DebVersion.write_into(v: DebVersion, mut dst: [u8]) -> u64 fails { DebError } {
+    let needed: u64 = v.upstream.len()
+    if v.epoch is .Some(e) {
+        needed += u32_decimal_len(e) + 1u64
+    }
+    if v.revision is .Some(r) {
+        needed += 1u64 + r.len()
+    }
+    if needed > dst.len() {
+        fail .BufferTooSmall { needed: needed, capacity: dst.len() }
+    }
+    let p: u64 = 0u64
+    if v.epoch is .Some(e) {
+        p = write_u32_ascii(mut dst, p, e)
+        dst[p] = 0x3Au8
+        p += 1u64
+    }
+    let i: u64 = 0u64
+    while i < v.upstream.len() {
+        dst[p] = v.upstream.byte(i)
+        p += 1u64
+        i += 1u64
+    }
+    if v.revision is .Some(r) {
+        dst[p] = 0x2Du8
+        p += 1u64
+        let ri: u64 = 0u64
+        while ri < r.len() {
+            dst[p] = r.byte(ri)
+            p += 1u64
+            ri += 1u64
+        }
+    }
+    p
+}

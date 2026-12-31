@@ -1,0 +1,15 @@
+/// Pure Blood zero-allocation parser, SIMD streaming scanner, `dpkg` version
+/// comparator, package-relations evaluator, and canonical writer for Debian
+/// Deb822 control files (`Packages`, `Sources`, `Release`, `.dsc`, `debian/control`)
+/// per Debian Policy Manual §5.1, §5.6.12, and §7.1.
+///
+/// Full semantic parity with `debversion 0.5.7` (`dpkg --compare-versions`
+/// `verrevcmp`) and `deb822-lossless 0.5.21` / `deb822-fast 0.2.3`.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "deb822_dpkg"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

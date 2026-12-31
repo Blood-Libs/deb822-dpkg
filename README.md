@@ -1,0 +1,168 @@
+# `deb822_dpkg` — Pure Blood Zero-Alloc Deb822, `dpkg` Version & Relations Library
+
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/deb822-dpkg@v0.1.0 --name deb822_dpkg` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
+Clean-room, sans-I/O, zero-allocation **Debian Deb822** (`Packages`, `Sources`,
+`Release`, `.dsc`, `debian/control`), **`dpkg` version** (`verrevcmp`), and
+**package relationship** (`Depends`, `Build-Depends`, `Provides`, `Breaks`,
+`Conflicts`) library in pure **Blood `v0.0.26`**, implementing **Debian Policy
+Manual §5.1, §5.6.12, and §7.1** with semantic parity against
+[`jelmer/debversion-rs`](https://github.com/jelmer/debversion-rs) (`0.5.7`) and
+[`jelmer/debian-parsers`](https://github.com/jelmer/debian-parsers)
+(`deb822-lossless 0.5.21` / `deb822-fast 0.2.3`).
+
+## Capabilities & Scope
+
+- **Zero-Allocation `dpkg` Version Engine (`version.blood`, Debian Policy §5.6.12):**
+  - `@derive(Copy)` `DebVersionView` (`epoch: Option<u32>`, `upstream: Span`,
+    `revision: Option<Span>`) plus owned `DebVersion`.
+  - Strict Debian Policy §5.6.12 validation (`epoch` decimal `u32`, `upstream`
+    starts with ASCII digit, `[A-Za-z0-9.+:~-]` with no `:` without epoch and
+    no `-` without revision) plus `parse_version_view_lenient` /
+    `DebVersion.parse_lenient` for legacy underscore versions.
+  - Exact `dpkg` `verrevcmp` comparator (`verrevcmp_bytes`, `cmp_version_views`,
+    `cmp_version_str`): `~` sorts before everything (including end-of-string),
+    letters sort before non-letters (`~ < end < A-Z < a-z < other`), and
+    arbitrary-length numeric segments compare numerically ignoring leading zeros
+    with **0 heap allocations** (no BigInt allocation even on 40+ digit numbers).
+  - Helpers: `is_native_package`, `format_version_into` (zero-alloc),
+    `DebVersion.canonicalize`, `is_bin_nmu` / `bin_nmu_count`, `is_nmu` /
+    `nmu_count`, `eq_dpkg`, `lt`/`le`/`gt`/`ge`.
+- **Zero-Allocation SIMD Deb822 Streaming Scanner (`stream.blood`, Debian Policy §5.1):**
+  - `@derive(Copy)` `ParagraphIter`, `FieldIter`, `ValueLineIter`, `ParagraphSpan`,
+    `FieldSpan` (56 bytes), `ParagraphSpan.get_field` (ASCII case-insensitive),
+    `scan_deb822_summary`, `fold_deb822_stream`, and `fold_deb822_stream_counted`.
+  - Powered by SIMD `std.bytes.find_byte` and `std.bytes.is_valid_utf8`; handles
+    blank-line paragraph separators, `#` comments (top-level, inter-paragraph,
+    and field-embedded), indented continuation lines, empty first-line values,
+    colon/hash-prefixed continuation values, and LF/CRLF line endings with **0 heap
+    allocations**.
+- **Owned Deb822 DOM & Canonical Writer (`deb822.blood`):**
+  - `Deb822Document`, `Paragraph`, and `Field` with `get_case_insensitive` /
+    `get`, `get_all`, `get_folded`, `get_multiline` (` .` decoded to empty lines),
+    `short_description` / `long_description`, `set_field` (case-preserving),
+    `insert_field`, `remove_field`, `find_package`, and `parse_version`.
+  - `Deb822Writer` (configurable continuation indentation, comment emission,
+    automatic ` .` blank-line encoding), `to_deb822`, `push_into`, and zero-alloc
+    `write_into` with exact idempotent round-trip.
+- **Package Relationships Parser & Evaluator (`relations.blood`, Debian Policy §7.1):**
+  - Parses comma-separated clauses, `|` alternatives, `:arch` multi-arch
+    qualifiers, `(<< | <= | = | >= | >> version)` constraints evaluated via exact
+    `dpkg` ordering (plus zero-alloc `parse_version_constraint_view` /
+    `VersionConstraintView.satisfied_by`), `[linux-any !i386]` architecture
+    restrictions (`arch_matches`), `<!nocheck !nodoc> <cross>` DNF build profiles
+    (`profiles_match`), and debhelper `${shlibs:Depends}` substvars.
+
+## Design Highlights
+
+- **Pure & freestanding:** `caps: []`, `0 unsafe`, `0 extern service`, **0
+  external dependencies** (`std` only) — compiles identically on native LLVM,
+  BIR VM, and freestanding `wasm32-unknown-unknown` (`0` host imports).
+- **Proven zero-allocation hot paths:** `parse_version_view`, `cmp_version_views`,
+  `cmp_version_str`, `verrevcmp_bytes` (40+ digit numbers), `is_native_package`,
+  `format_version_into`, `parse_version_constraint_view`, `ParagraphIter`,
+  `FieldIter`, `ValueLineIter`, `ParagraphSpan.get_field`, `scan_deb822_summary`,
+  `fold_deb822_stream`, and `Deb822Document.write_into` all pass
+  `@budget(max_heap_allocs: 0)` verification in the Blood BIR VM.
+- **Property-tested & fuzz-hardened:** 50 tests covering classic `dpkg` version
+  chains, Policy §5.6.12 validation, `Packages`/`Sources`/`Release`/`.dsc`
+  parsing, relations, `@budget(max_heap_allocs: 0)` proofs, differential FNV-1a
+  streaming-vs-owned verification, `std.Tape` total-order axioms (reflexivity,
+  antisymmetry, transitivity) & round-trip properties, and arbitrary-byte
+  zero-trap fuzzing.
+
+## Installation
+
+Add `deb822_dpkg` to your `package.blood`:
+
+```blood
+Package {
+    name: "my_pkg_tool"
+    src: "."
+    deps: [
+        Dep { name: "deb822_dpkg", git: "https://github.com/Blood-Libs/deb822-dpkg", tag: "v0.1.0", caps: [] }
+    ]
+    caps: []
+}
+```
+
+## Quick Start
+
+### Zero-Allocation `dpkg` Version Comparison (`@budget(max_heap_allocs: 0)`)
+
+```blood
+assert deb822_dpkg.cmp_version_str("1.0~beta1", "1.0~rc1")? == .Less
+assert deb822_dpkg.cmp_version_str("1.0~rc1", "1.0")? == .Less
+assert deb822_dpkg.cmp_version_str("1.00", "1.0")? == .Equal
+assert deb822_dpkg.cmp_version_str("1.0-0", "1.0")? == .Equal
+assert deb822_dpkg.cmp_version_str("1.0-1", "1:0.1")? == .Less
+
+let v: deb822_dpkg.DebVersionView = deb822_dpkg.parse_version_view("2:5.10.0-1~bpo12+1")?
+assert v.epoch == .Some(2u32)
+assert !deb822_dpkg.is_native_package(v)
+```
+
+### Deb822 Parsing, Streaming & Package Relations
+
+```blood
+let raw: str = """
+Package: demo-tool
+Version: 1:2.4.0+dfsg-1~bpo12+1
+Architecture: amd64
+Depends: libc6 (>= 2.36), libssl3 (<< 4.0~) | libssl1.1 (>= 1.1.1)
+Description: fast Debian control utility
+ Processes Deb822 control files cleanly.
+ .
+ Supports Packages, Sources, and Release indices.
+"""
+
+let doc: deb822_dpkg.Deb822Document = deb822_dpkg.Deb822Document.parse_str(raw)?
+let pkg: view deb822_dpkg.Paragraph = doc.paragraphs[0u64]
+assert pkg.get_case_insensitive("package") == .Some("demo-tool")
+
+if pkg.get("Depends") is .Some(dep_val) {
+    let rels: deb822_dpkg.Relations = deb822_dpkg.Relations.parse(dep_val)?
+    let installed: deb822_dpkg.DebVersion = deb822_dpkg.DebVersion.parse("2.36-9+deb12u4")?
+    assert rels.groups[0u64].alternatives[0u64].satisfied_by("libc6", installed)
+}
+
+// Zero-allocation streaming scan over raw bytes:
+let summary: deb822_dpkg.Deb822Summary = deb822_dpkg.scan_deb822_summary(raw)?
+assert summary.paragraph_count == 1u64
+assert summary.version_count == 1u64
+```
+
+## Parity & Coverage vs Upstream Crates
+
+| Capability | `debversion 0.5.7` / `deb822-lossless 0.5.21` | `deb822_dpkg` `v0.1.0` |
+|---|---|---|
+| `dpkg` `[epoch:]upstream[-revision]` parsing & validation | Regex-based (`lazy-regex`); `parse_lenient` | Strict Policy §5.6.12 + `parse_version_view_lenient` (`0` allocs) |
+| Exact `dpkg` `verrevcmp` (tilde, letters, arbitrary-length digits) | `u64` fast path + `num-bigint` heap fallback | Zero-alloc arbitrary-length digit scan (`0` heap allocs) |
+| `is_native`, `canonicalize`, `bin_nmu`, `nmu` | Yes | Yes |
+| Deb822 multi-paragraph, comments `#`, continuations, ` .` | Lossless `rowan` CST (`deb822-lossless`) / lossy DOM (`deb822-fast`) | Zero-alloc SIMD streaming + owned DOM + canonical `Deb822Writer` |
+| Case-insensitive lookup (`get_case_insensitive` / `get_field`) | Yes | Yes (both zero-alloc streaming and owned DOM) |
+| Folded & multiline (`Description`) helpers | `get_multiline` / `IndentPattern` | `get_folded`, `get_multiline`, `short_description`, `long_description` |
+| Package relations (`Depends`, `Build-Depends`, `[arch]`, `<profile>`) | Separate crate (`debian-control`) | Built-in (`Relations`, `VersionConstraint`, `ArchRestriction`, `BuildProfileGroup`) |
+| Zero-alloc streaming (`@budget(max_heap_allocs: 0)`) | No (`rowan` GreenNode / `Vec` / `String`) | Yes (all views, iterators, `verrevcmp`, summary, FNV-1a fold, `write_into`) |
+
+## Known Limitations
+
+- `deb822_dpkg` is intentionally **sans-I/O** (`caps: []`, `0 unsafe`): reading
+  files from `/var/lib/dpkg/status`, decompressing `.xz`/`.gz` indices, and
+  verifying OpenPGP clearsigned `InRelease` envelopes are left to the host
+  application.
+- The owned DOM (`Deb822Document`) normalizes whitespace and drops comments on
+  re-serialization via `Deb822Writer` (canonical lossy round-trip); whitespace-
+  and comment-preserving CST editing (like `deb822-lossless`'s `rowan` tree) is
+  outside `v0.1.0` scope.
+- `Relation.arch_matches` checks exact architecture names and the `any` wildcard
+  (full Debian `dpkg-architecture` wildcard tables such as `linux-any` vs `amd64`
+  OS/CPU tuple expansion are left for a future release).
+
+## Credits & License
+
+Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE)).
+See [`NOTICE.md`](NOTICE.md) for upstream attribution (`jelmer/debversion-rs`
+and `jelmer/debian-parsers`).

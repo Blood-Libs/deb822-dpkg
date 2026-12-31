@@ -1,0 +1,595 @@
+/// Comprehensive `dpkg` version (Debian Policy §5.6.12 / `debversion 0.5.7`)
+/// and package relations (Debian Policy §7.1) test suite, including
+/// `@budget(max_heap_allocs: 0)` proofs and `std.Tape` total-order property tests.
+namespace deb822_dpkg
+
+priv fn assert_ver_ord(a: str, b: str, want: Ordering) fails { DebError } {
+    let got_str: Ordering = cmp_version_str(a, b)?
+    assert got_str == want
+    let va: DebVersion = DebVersion.parse(a)?
+    let vb: DebVersion = DebVersion.parse(b)?
+    assert va.cmp(vb) == want
+    let rev: Ordering = match want {
+        .Less => .Greater,
+        .Equal => .Equal,
+        .Greater => .Less,
+    }
+    assert cmp_version_str(b, a)? == rev
+    assert vb.cmp(va) == rev
+}
+
+// ---------------------------------------------------------------------------
+// 1. Classic `dpkg --compare-versions` & `debversion 0.5.7` Vectors
+// ---------------------------------------------------------------------------
+
+test "dpkg_classic_ordering_chain" {
+    // Note: dpkg compares upstream BEFORE revision, so 1.0 < 1.0-1 < 1.0+dfsg1 < 1:0.1
+    let chain: [str; 10] = [
+        "0.9~alpha1",
+        "0.9~beta1",
+        "0.9~rc1",
+        "0.9",
+        "1.0~beta1",
+        "1.0~rc1",
+        "1.0",
+        "1.0-1",
+        "1.0+dfsg1",
+        "1:0.1",
+    ]
+    let i: u64 = 0u64
+    while i < 10u64 {
+        assert_ver_ord(chain[i], chain[i], .Equal)?
+        let j: u64 = i + 1u64
+        while j < 10u64 {
+            assert_ver_ord(chain[i], chain[j], .Less)?
+            j += 1u64
+        }
+        i += 1u64
+    }
+}
+
+test "dpkg_tilde_and_non_digit_precedence" {
+    // Debian Policy §5.6.12: ~~ < ~~a < ~ < "" < a < b < + < . < :
+    assert verrevcmp_bytes("~~", "~~a") == .Less
+    assert verrevcmp_bytes("~~a", "~") == .Less
+    assert verrevcmp_bytes("~", "") == .Less
+    assert verrevcmp_bytes("", "a") == .Less
+    assert verrevcmp_bytes("a", "b") == .Less
+    assert verrevcmp_bytes("Z", "a") == .Less
+    assert verrevcmp_bytes("a", "+") == .Less
+    assert verrevcmp_bytes("z", "+") == .Less
+    assert verrevcmp_bytes("+", "-") == .Less
+    assert verrevcmp_bytes("-", ".") == .Less
+    assert verrevcmp_bytes(".", ":") == .Less
+    assert verrevcmp_bytes("!", "@") == .Less
+    assert verrevcmp_bytes("@", "A") == .Greater
+    assert verrevcmp_bytes("Z", "[") == .Less
+
+    assert_ver_ord("1.0~~", "1.0~~a", .Less)?
+    assert_ver_ord("1.0~~a", "1.0~", .Less)?
+    assert_ver_ord("1.0~", "1.0", .Less)?
+    assert_ver_ord("1.0", "1.0a", .Less)?
+    assert_ver_ord("1.0a", "1.0+", .Less)?
+    assert_ver_ord("1.0-0~rc1", "1.0", .Less)?
+    assert_ver_ord("1.0-1~bpo12+1", "1.0-1", .Less)?
+}
+
+test "dpkg_leading_zeros_and_equivalences" {
+    assert_ver_ord("1.00", "1.0", .Equal)?
+    assert_ver_ord("01.00", "1.0", .Equal)?
+    assert_ver_ord("000.1", "0.1", .Equal)?
+    assert_ver_ord("0:1.0", "1.0", .Equal)?
+    assert_ver_ord("00:1.0", "1.0", .Equal)?
+    assert_ver_ord("1.0-0", "1.0", .Equal)?
+    assert_ver_ord("1.0-00", "1.0", .Equal)?
+    assert_ver_ord("0:1.0-0", "1.0", .Equal)?
+    assert_ver_ord("1.0-01", "1.0-1", .Equal)?
+    assert_ver_ord("1.0-1", "1.0-2", .Less)?
+    assert_ver_ord("1.0-2", "1.0-10", .Less)?
+    assert_ver_ord("2.50.0", "10.0.1", .Less)?
+    assert_ver_ord("23.13.9-7", "0.6.45-2", .Greater)?
+}
+
+test "dpkg_epochs_and_revisions" {
+    assert_ver_ord("1:1.0-1", "1.0-1", .Greater)?
+    assert_ver_ord("1:1.0-1", "2:1.0-1", .Less)?
+    assert_ver_ord("2:0.1", "1:999.999", .Greater)?
+    assert_ver_ord("1.0-1", "1.0", .Greater)?
+    assert_ver_ord("1.0~rc1-1", "1.0-1", .Less)?
+    assert_ver_ord("1.0~rc1-1", "1.0~rc2-1", .Less)?
+    assert_ver_ord("1.0a-1", "1.0-1", .Greater)?
+
+    let v1: DebVersion = DebVersion.parse("1:2.3:4-5-6")?
+    assert v1.epoch == .Some(1u32)
+    assert v1.upstream == "2.3:4-5"
+    assert v1.revision == .Some("6")
+    assert !v1.is_native()
+    assert v1.to_str() == "1:2.3:4-5-6"
+}
+
+test "dpkg_very_long_apt_and_arbitrary_precision_numeric_blocks" {
+    // Real apt repository versions from debversion 0.5.7 test suite.
+    let a: str = "1:11.1.0~++20210314110124+1fdec59bffc1-1~exp1~20210314220751.162"
+    let b: str = "1:11.1.0~++20211011013104+1fdec59bffc1-1~exp1~20211011133507.6"
+    assert_ver_ord(a, b, .Less)?
+
+    // 40-digit numbers (> u128::MAX) compared with zero heap allocations.
+    let la: str = "1.1234567890123456789012345678901234567890-1"
+    let lb: str = "1.1234567890123456789012345678901234567891-1"
+    let lc: str = "1.00001234567890123456789012345678901234567890-1"
+    let ld: str = "1.12345678901234567890123456789012345678900-1"
+    assert_ver_ord(la, lb, .Less)?
+    assert_ver_ord(la, lc, .Equal)?
+    assert_ver_ord(lb, ld, .Less)?
+}
+
+test "dpkg_strict_policy_5_6_12_validation_errors" {
+    assert (try parse_version_view("")) is .Err(.InvalidVersion { reason: .Empty, .. })
+    assert (try parse_version_view(":1.0")) is .Err(.InvalidVersion { reason: .EmptyEpoch, .. })
+    assert (try parse_version_view("a:1.0")) is .Err(.InvalidVersion { reason: .InvalidEpochChar, .. })
+    assert (try parse_version_view("1.0:2")) is .Err(.InvalidVersion { reason: .ColonWithoutEpoch, .. })
+    assert (try parse_version_view("99999999999:1.0")) is .Err(.EpochOverflow { .. })
+    assert (try parse_version_view("1:")) is .Err(.InvalidVersion { reason: .EmptyUpstream, .. })
+    assert (try parse_version_view("1:-1")) is .Err(.InvalidVersion { reason: .EmptyUpstream, .. })
+    assert (try parse_version_view("a1.0")) is .Err(.InvalidVersion { reason: .UpstreamMustStartWithDigit, .. })
+    assert (try parse_version_view("1.0-")) is .Err(.InvalidVersion { reason: .EmptyRevision, .. })
+    assert (try parse_version_view("1:;a")) is .Err(.InvalidVersion { .. })
+    assert (try parse_version_view("2.0.37+cvs.JCW_PRE2_2037-1")) is .Err(.InvalidVersion { reason: .InvalidUpstreamChar, .. })
+    assert (try parse_version_view("1.0-ubuntu_1")) is .Err(.InvalidVersion { reason: .InvalidRevisionChar, .. })
+    assert (try parse_version_view("1.0-1:2")) is .Err(.InvalidVersion { reason: .ColonWithoutEpoch, .. })
+    assert (try parse_version_view("1:1.0-1:2")) is .Err(.InvalidVersion { reason: .InvalidRevisionChar, .. })
+    assert (try parse_version_view("1.0 2")) is .Err(.InvalidVersion { reason: .InvalidUpstreamChar, .. })
+}
+
+test "dpkg_lenient_parsing_with_underscores" {
+    let v1: DebVersion = DebVersion.parse_lenient("2.0.37+cvs.JCW_PRE2_2037-1")?
+    assert v1.epoch.is_none()
+    assert v1.upstream == "2.0.37+cvs.JCW_PRE2_2037"
+    assert v1.revision == .Some("1")
+
+    let v2: DebVersion = DebVersion.parse_lenient("1:3.5_beta-2")?
+    assert v2.epoch == .Some(1u32)
+    assert v2.upstream == "3.5_beta"
+    assert v2.revision == .Some("2")
+
+    let v3: DebVersion = DebVersion.parse_lenient("1.0-ubuntu_1")?
+    assert v3.revision == .Some("ubuntu_1")
+}
+
+test "dpkg_version_helpers_native_nmu_binnmu_canonicalize" {
+    let nat: DebVersion = DebVersion.parse("2.4.1")?
+    assert nat.is_native()
+    assert !nat.is_bin_nmu()
+    assert !nat.is_nmu()
+
+    let non_nat: DebVersion = DebVersion.parse("2.4.1-0")?
+    assert !non_nat.is_native()
+    assert non_nat.eq_dpkg(nat)
+    assert non_nat.canonicalize() == nat
+
+    let binnmu1: DebVersion = DebVersion.parse("1.0+b1")?
+    assert binnmu1.is_bin_nmu()
+    assert binnmu1.bin_nmu_count() == .Some(1u64)
+
+    let binnmu2: DebVersion = DebVersion.parse("1.0-1+b3")?
+    assert binnmu2.is_bin_nmu()
+    assert binnmu2.bin_nmu_count() == .Some(3u64)
+
+    let nmu: DebVersion = DebVersion.parse("1.0-1+nmu2")?
+    assert nmu.is_nmu()
+    assert nmu.nmu_count() == .Some(2u64)
+    assert !nmu.is_bin_nmu()
+
+    let raw: DebVersion = DebVersion.parse("0:0001.0-000")?
+    let canon: DebVersion = raw.canonicalize()
+    assert canon.epoch.is_none()
+    assert canon.upstream == "1.0"
+    assert canon.revision.is_none()
+    assert canon.to_str() == "1.0"
+    assert canon.eq_dpkg(raw)
+
+    let zrev: DebVersion = DebVersion.parse("0:000.1-002")?
+    let zc: DebVersion = zrev.canonicalize()
+    assert zc.to_str() == "0.1-2"
+    assert zc.eq_dpkg(zrev)
+}
+
+test "dpkg_version_format_into_and_buffer_too_small" {
+    let src: str = "2:5.10.220+dfsg-1~bpo12+1"
+    let vv: DebVersionView = parse_version_view(src)?
+    assert vv.epoch == .Some(2u32)
+    assert !is_native_package(vv)
+    assert vv.formatted_len() == src.len()
+
+    let dst: [u8; 64] = [0u8; 64]
+    let n: u64 = format_version_into(vv, src, mut dst)?
+    assert n == src.len()
+    assert std.bytes.eq(dst[0u64..n], src)
+
+    let tiny: [u8; 4] = [0u8; 4]
+    let err: Result<u64, DebError> = try format_version_into(vv, src, mut tiny)
+    assert err is .Err(.BufferTooSmall { needed: 25u64, capacity: 4u64 })
+}
+
+// ---------------------------------------------------------------------------
+// 2. `@budget(max_heap_allocs: 0)` Proofs for Version Operations
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_version_ops(a: [u8], b: [u8], mut out: [u8]) -> (Ordering, bool, u64) fails { DebError } {
+    let va: DebVersionView = parse_version_view(a)?
+    let vb: DebVersionView = parse_version_view(b)?
+    let o1: Ordering = cmp_version_views(va, a, vb, b)
+    let o2: Ordering = cmp_version_str(a, b)?
+    assert o1 == o2
+    let nat: bool = is_native_package(va)
+    let written: u64 = format_version_into(va, a, mut out)?
+    (o1, nat, written)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_verrevcmp_40digit(a: [u8], b: [u8]) -> Ordering {
+    verrevcmp_bytes(a, b)
+}
+
+test "budget_zero_alloc_version_parse_cmp_format" {
+    let out: [u8; 128] = [0u8; 128]
+    let (ord, nat, written): (Ordering, bool, u64) = zero_alloc_version_ops(
+        "1:11.1.0~++20210314110124+1fdec59bffc1-1~exp1",
+        "1:11.1.0~++20211011013104+1fdec59bffc1-1~exp1",
+        mut out,
+    )?
+    assert ord == .Less
+    assert !nat
+    assert written == 45u64
+
+    let (ord2, nat2, written2): (Ordering, bool, u64) = zero_alloc_version_ops(
+        "2.4.0",
+        "2.4.0-0",
+        mut out,
+    )?
+    assert ord2 == .Equal
+    assert nat2
+    assert written2 == 5u64
+}
+
+test "budget_zero_alloc_arbitrary_length_digits" {
+    let o: Ordering = zero_alloc_verrevcmp_40digit(
+        "9999999999999999999999999999999999999998",
+        "9999999999999999999999999999999999999999",
+    )
+    assert o == .Less
+}
+
+// ---------------------------------------------------------------------------
+// 3. Debian Policy §7.1 Package Relations (`Depends`, `Build-Depends`, etc.)
+// ---------------------------------------------------------------------------
+
+test "relations_parse_depends_alternatives_and_version_ops" {
+    let raw: str = "libc6 (>= 2.36), libssl3 (<< 4.0~) | libssl1.1 (>= 1.1.1), zlib1g (= 1:1.2.13.dfsg-1), base-files (>> 12), dpkg (<= 1.22.6),"
+    let rels: Relations = Relations.parse(raw)?
+    assert rels.len() == 5u64
+
+    // Group 0: libc6 (>= 2.36)
+    let g0: view Relation = rels.groups[0u64].alternatives[0u64]
+    assert g0.package == "libc6"
+    assert g0.satisfied_by("libc6", DebVersion.parse("2.36-9+deb12u4")?)
+    assert g0.satisfied_by("libc6", DebVersion.parse("2.36")?)
+    assert !g0.satisfied_by("libc6", DebVersion.parse("2.36~rc1")?)
+    assert !g0.satisfied_by("libm6", DebVersion.parse("2.36")?)
+
+    // Group 1: libssl3 (<< 4.0~) | libssl1.1 (>= 1.1.1)
+    assert rels.groups[1u64].alternatives.len() == 2u64
+    let a0: view Relation = rels.groups[1u64].alternatives[0u64]
+    let a1: view Relation = rels.groups[1u64].alternatives[1u64]
+    assert a0.satisfied_by("libssl3", DebVersion.parse("3.0.13-1~deb12u1")?)
+    assert !a0.satisfied_by("libssl3", DebVersion.parse("4.0~alpha1")?)
+    assert a1.satisfied_by("libssl1.1", DebVersion.parse("1.1.1w-0+deb11u1")?)
+
+    // Group 2: zlib1g (= 1:1.2.13.dfsg-1)
+    let g2: view Relation = rels.groups[2u64].alternatives[0u64]
+    assert g2.satisfied_by("zlib1g", DebVersion.parse("1:1.2.13.dfsg-01")?)
+    assert !g2.satisfied_by("zlib1g", DebVersion.parse("1.2.13.dfsg-1")?)
+
+    // Group 3: base-files (>> 12)
+    let g3: view Relation = rels.groups[3u64].alternatives[0u64]
+    assert !g3.satisfied_by("base-files", DebVersion.parse("12")?)
+    assert !g3.satisfied_by("base-files", DebVersion.parse("12-0")?)
+    assert g3.satisfied_by("base-files", DebVersion.parse("12.4+deb12u5")?)
+
+    // Group 4: dpkg (<= 1.22.6)
+    let g4: view Relation = rels.groups[4u64].alternatives[0u64]
+    assert g4.satisfied_by("dpkg", DebVersion.parse("1.22.6")?)
+    assert g4.satisfied_by("dpkg", DebVersion.parse("1.22.6~rc1")?)
+    assert !g4.satisfied_by("dpkg", DebVersion.parse("1.22.6-1")?)
+}
+
+test "relations_build_depends_arch_restrictions_profiles_and_substvars" {
+    let raw: str = r"debhelper-compat (= 13), python3:any (>= 3.11~) [linux-any !i386] <!nocheck !nodoc>, liburing-dev [amd64 arm64] <cross> <!stage1 !nocheck>, ${shlibs:Depends}, ${misc:Depends}"
+    let rels: Relations = Relations.parse(raw)?
+    assert rels.len() == 5u64
+
+    let py: view Relation = rels.groups[1u64].alternatives[0u64]
+    assert py.package == "python3"
+    assert py.arch_qual == .Some("any")
+    assert py.architectures.len() == 2u64
+    assert !py.architectures[0u64].negated && py.architectures[0u64].arch == "linux-any"
+    assert py.architectures[1u64].negated && py.architectures[1u64].arch == "i386"
+    assert py.build_profiles.len() == 1u64
+    assert py.build_profiles[0u64].terms.len() == 2u64
+    assert py.profiles_match([])
+    assert !py.profiles_match(["nocheck"])
+    assert !py.profiles_match(["nodoc"])
+
+    let uring: view Relation = rels.groups[2u64].alternatives[0u64]
+    assert uring.arch_matches("amd64")
+    assert uring.arch_matches("arm64")
+    assert !uring.arch_matches("s390x")
+    // DNF: <cross> OR <!stage1 !nocheck>
+    assert uring.profiles_match(["cross", "stage1"])
+    assert uring.profiles_match([])
+    assert !uring.profiles_match(["stage1"])
+    assert !uring.profiles_match(["nocheck"])
+
+    assert rels.groups[3u64].alternatives[0u64].package == r"${shlibs:Depends}"
+    assert rels.groups[4u64].alternatives[0u64].package == r"${misc:Depends}"
+
+    // Round-trip canonical formatting
+    let canonical: str = rels.to_str()
+    let reparsed: Relations = Relations.parse(canonical)?
+    assert reparsed == rels
+}
+
+test "relations_negated_arch_list_and_errors" {
+    let rels: Relations = Relations.parse("valgrind [!hurd-i386 !s390x]")?
+    let r: view Relation = rels.groups[0u64].alternatives[0u64]
+    assert r.arch_matches("amd64")
+    assert !r.arch_matches("hurd-i386")
+    assert !r.arch_matches("s390x")
+
+    assert (try Relations.parse("pkg (<= 1.0")) is .Err(.InvalidRelation { reason: .UnterminatedVersionConstraint, .. })
+    assert (try Relations.parse("pkg (< 1.0)")) is .Err(.InvalidRelation { reason: .InvalidVersionOperator, .. })
+    assert (try Relations.parse("pkg (>= bad_ver)")) is .Err(.InvalidRelation { reason: .InvalidVersionInConstraint, .. })
+    assert (try Relations.parse("pkg [amd64")) is .Err(.InvalidRelation { reason: .UnterminatedArchList, .. })
+    assert (try Relations.parse("pkg []")) is .Err(.InvalidRelation { reason: .EmptyArchToken, .. })
+    assert (try Relations.parse("pkg <!nocheck")) is .Err(.InvalidRelation { reason: .UnterminatedProfileList, .. })
+    assert (try Relations.parse("pkg <>")) is .Err(.InvalidRelation { reason: .EmptyProfileToken, .. })
+    assert (try Relations.parse("pkg:")) is .Err(.InvalidRelation { reason: .InvalidArchQualifier, .. })
+    assert (try Relations.parse("pkg (>= 1.0) extra")) is .Err(.InvalidRelation { reason: .TrailingGarbage, .. })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_eval_constraint(constraint: [u8], installed: [u8]) -> bool fails { DebError } {
+    let vcv: VersionConstraintView = parse_version_constraint_view(constraint, 0u64, constraint.len())?
+    let iv: DebVersionView = parse_version_view(installed)?
+    vcv.satisfied_by(iv, installed, constraint)
+}
+
+test "budget_zero_alloc_relation_version_constraint_eval" {
+    assert zero_alloc_eval_constraint(">= 1:2.0~bpo12+1", "1:2.0-1")?
+    assert !zero_alloc_eval_constraint(">= 1:2.0-1", "1:2.0~bpo12+1")?
+    assert zero_alloc_eval_constraint("= 1.0-0", "1.0")?
+    assert zero_alloc_eval_constraint("<< 2.0", "2.0~rc1")?
+    assert zero_alloc_eval_constraint(">> 1.9", "1.10")?
+}
+
+// ---------------------------------------------------------------------------
+// 4. `std.Tape` Property Tests — Total Order Axioms & Format Round-Trip
+// ---------------------------------------------------------------------------
+
+priv fn gen_tape_version(mut t: std.Tape) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    let ep_pick: u64 = t.pick(5u64)
+    if ep_pick == 1u64 {
+        out.push_str("0:")
+    } else if ep_pick == 2u64 {
+        out.push_str("1:")
+    } else if ep_pick == 3u64 {
+        out.push_str("2:")
+    }
+
+    // Major.minor with optional leading zero
+    if t.pick(3u64) == 0u64 {
+        out.push_byte(0x30u8)
+    }
+    out.push_u64(t.pick(12u64))
+    out.push_byte(0x2Eu8)
+    out.push_u64(t.pick(25u64))
+
+    let suffixes: [str; 8] = [
+        "",
+        ".0",
+        "~alpha1",
+        "~beta2",
+        "~rc1",
+        "~",
+        "+dfsg1",
+        "+git20250115",
+    ]
+    out.push_str(suffixes[t.pick(8u64)])
+
+    let revs: [str; 7] = [
+        "",
+        "-0",
+        "-00",
+        "-1",
+        "-1~bpo12+1",
+        "-1+deb12u1",
+        "-2ubuntu0.1",
+    ]
+    out.push_str(revs[t.pick(7u64)])
+    out.into_str_lossy()
+}
+
+test "property_dpkg_version_total_order_axioms" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..40u64 {
+        let sa: str = gen_tape_version(mut t)
+        let sb: str = gen_tape_version(mut t)
+        let sc: str = gen_tape_version(mut t)
+
+        let va: DebVersionView = parse_version_view(sa)?
+        let vb: DebVersionView = parse_version_view(sb)?
+        let vc: DebVersionView = parse_version_view(sc)?
+
+        // 1. Reflexivity
+        assert cmp_version_views(va, sa, va, sa) == .Equal
+        assert cmp_version_views(vb, sb, vb, sb) == .Equal
+        assert cmp_version_views(vc, sc, vc, sc) == .Equal
+
+        // 2. Antisymmetry
+        let ab: Ordering = cmp_version_views(va, sa, vb, sb)
+        let ba: Ordering = cmp_version_views(vb, sb, va, sa)
+        match ab {
+            .Less => { assert ba == .Greater },
+            .Equal => { assert ba == .Equal },
+            .Greater => { assert ba == .Less },
+        }
+
+        let bc: Ordering = cmp_version_views(vb, sb, vc, sc)
+        let ac: Ordering = cmp_version_views(va, sa, vc, sc)
+
+        // 3. Transitivity (strict & non-strict)
+        if ab == .Less && bc == .Less {
+            assert ac == .Less
+        }
+        if ab == .Less && bc == .Equal {
+            assert ac == .Less
+        }
+        if ab == .Equal && bc == .Less {
+            assert ac == .Less
+        }
+        if ab == .Equal && bc == .Equal {
+            assert ac == .Equal
+        }
+        if ab == .Greater && bc == .Greater {
+            assert ac == .Greater
+        }
+
+        // 4. Owned vs View parity + canonicalize equivalence + format round-trip
+        let oa: DebVersion = va.to_owned(sa)
+        let ob: DebVersion = vb.to_owned(sb)
+        assert oa.cmp(ob) == ab
+        assert oa.canonicalize().eq_dpkg(oa)
+
+        let buf: [u8; 96] = [0u8; 96]
+        let wn: u64 = format_version_into(va, sa, mut buf)?
+        let rt: DebVersionView = parse_version_view(buf[0u64..wn])?
+        assert cmp_version_views(va, sa, rt, buf[0u64..wn]) == .Equal
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Additional Targeted Policy §5.6.12 & §7.1 Edge Cases
+// ---------------------------------------------------------------------------
+
+test "dpkg_version_epoch_max_u32_boundary" {
+    let max_v: DebVersionView = parse_version_view("4294967295:1.0-1")?
+    assert max_v.epoch == .Some(4294967295u32)
+    assert max_v.epoch_or_zero() == 4294967295u32
+    assert (try parse_version_view("4294967296:1.0-1")) is .Err(.EpochOverflow { offset: 0u64 })
+}
+
+test "dpkg_version_tilde_sorting_in_revisions" {
+    let rev_chain: [str; 9] = [
+        "1.0-1~~",
+        "1.0-1~alpha1",
+        "1.0-1~beta1",
+        "1.0-1~bpo12+1",
+        "1.0-1~rc1",
+        "1.0-1",
+        "1.0-1+b1",
+        "1.0-1+deb12u1",
+        "1.0-1.1",
+    ]
+    let i: u64 = 0u64
+    while i + 1u64 < 9u64 {
+        assert_ver_ord(rev_chain[i], rev_chain[i + 1u64], .Less)?
+        i += 1u64
+    }
+    assert i == 8u64
+}
+
+test "dpkg_version_multi_colon_and_multi_hyphen_upstream" {
+    let a: str = "1:2.0:alpha-3.4-5"
+    let b: str = "1:2.0:alpha-3.4-6"
+    let c: str = "1:2.0:beta-1"
+    let va: DebVersion = DebVersion.parse(a)?
+    assert va.epoch == .Some(1u32)
+    assert va.upstream == "2.0:alpha-3.4"
+    assert va.revision == .Some("5")
+    assert_ver_ord(a, b, .Less)?
+    assert_ver_ord(b, c, .Less)?
+}
+
+test "dpkg_version_comparators_and_owned_write_into" {
+    let a: DebVersion = DebVersion.new(.None, "1.0", .None)
+    let b: DebVersion = DebVersion.new(.Some(0u32), "1.0", .Some("0"))
+    let c: DebVersion = DebVersion.new(.None, "1.0", .Some("1"))
+    assert a.eq_dpkg(b)
+    assert a.le(b) && a.ge(b)
+    assert a.lt(c) && a.le(c)
+    assert c.gt(a) && c.ge(a)
+    assert !a.gt(c)
+
+    let dst: [u8; 32] = [0u8; 32]
+    let n: u64 = c.write_into(mut dst)?
+    assert std.bytes.eq(dst[0u64..n], "1.0-1")
+    let tiny: [u8; 2] = [0u8; 2]
+    assert (try c.write_into(mut tiny)) is .Err(.BufferTooSmall { .. })
+}
+
+test "dpkg_version_parse_view_span_subslice" {
+    let line: str = "Version: 2:4.19.1-1~bpo12+1\n"
+    let vv: DebVersionView = parse_version_view_span(line, Span.new(9u64, 27u64))?
+    assert vv.epoch == .Some(2u32)
+    assert std.bytes.eq(vv.upstream_bytes(line), "4.19.1")
+    assert vv.revision_bytes(line) is .Some(rb) && std.bytes.eq(rb, "1~bpo12+1")
+}
+
+test "dpkg_version_lenient_still_rejects_malformed" {
+    assert (try DebVersion.parse_lenient("")) is .Err(.InvalidVersion { reason: .Empty, .. })
+    assert (try DebVersion.parse_lenient("1:")) is .Err(.InvalidVersion { reason: .EmptyUpstream, .. })
+    assert (try DebVersion.parse_lenient("1.0;bad")) is .Err(.InvalidVersion { reason: .InvalidUpstreamChar, .. })
+    assert (try DebVersion.parse_lenient("99999999999:1.0")) is .Err(.EpochOverflow { .. })
+}
+
+test "relations_empty_and_comma_only" {
+    assert Relations.parse("")?.is_empty()
+    assert Relations.parse("   \t\n ")?.is_empty()
+    assert Relations.parse(", , ,")?.is_empty()
+}
+
+test "relations_multiline_folded_depends" {
+    let raw: str = "libc6 (>= 2.36),\n  libssl3 (>= 3.0.0) |\n  libgnutls30 (>= 3.7.0),\n  zlib1g\n"
+    let rels: Relations = Relations.parse(raw)?
+    assert rels.len() == 3u64
+    assert rels.groups[1u64].alternatives.len() == 2u64
+    assert rels.groups[1u64].alternatives[0u64].package == "libssl3"
+    assert rels.groups[1u64].alternatives[1u64].package == "libgnutls30"
+    assert rels.groups[2u64].alternatives[0u64].package == "zlib1g"
+}
+
+test "relations_version_constraint_satisfied_by_view_and_to_str" {
+    let rels: Relations = Relations.parse("libdemo (>= 1:2.0~rc1-1)")?
+    let r: view Relation = rels.groups[0u64].alternatives[0u64]
+    let .Some(vc) = r.version else { assert false; return }
+    assert vc.to_str() == ">= 1:2.0~rc1-1"
+
+    let s1: str = "1:2.0-1"
+    let s2: str = "1:2.0~beta9-1"
+    assert vc.satisfied_by_view(parse_version_view(s1)?, s1)
+    assert !vc.satisfied_by_view(parse_version_view(s2)?, s2)
+}
+
+test "relations_provides_breaks_conflicts_with_epochs" {
+    let provides: Relations = Relations.parse("virtual-mail-transport-agent (= 2:1.0-1)")?
+    let breaks: Relations = Relations.parse("legacy-tool (<< 1:0.9~)")?
+    let conflicts: Relations = Relations.parse("alt-daemon (>> 3.0)")?
+
+    assert provides.groups[0u64].alternatives[0u64].satisfied_by("virtual-mail-transport-agent", DebVersion.parse("2:1.0-1")?)
+    assert breaks.groups[0u64].alternatives[0u64].satisfied_by("legacy-tool", DebVersion.parse("0.99")?)
+    assert !breaks.groups[0u64].alternatives[0u64].satisfied_by("legacy-tool", DebVersion.parse("1:0.9~alpha1")?)
+    assert conflicts.groups[0u64].alternatives[0u64].satisfied_by("alt-daemon", DebVersion.parse("3.0.1")?)
+    assert !conflicts.groups[0u64].alternatives[0u64].satisfied_by("alt-daemon", DebVersion.parse("3.0-0")?)
+}

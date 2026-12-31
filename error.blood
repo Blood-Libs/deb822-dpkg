@@ -1,0 +1,308 @@
+/// Core byte spans (`Span`), 1-based source positions (`Position`), ASCII
+/// case-insensitive comparison helpers, and typed errors (`DebError`) for
+/// `deb822_dpkg`.
+///
+/// Every type in this module is `@derive(Copy, Eq, Show)` so streaming Deb822
+/// parsing, zero-allocation `dpkg` version comparison, FNV-1a stream folding,
+/// and fixed-buffer formatting execute with **0 heap allocations**
+/// (`@budget(max_heap_allocs: 0)`).
+namespace deb822_dpkg
+
+/// Compact byte range `[start, end)` within a source `[u8]` buffer.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64
+    pub end: u64
+}
+
+/// Construct a new [[Span]] covering `[start, end)`.
+@inline(always)
+pub fn Span.new(start: u64, end: u64) -> Span {
+    Span { start: start, end: end }
+}
+
+/// Construct an empty [[Span]] at `offset`.
+@inline(always)
+pub fn Span.empty(offset: u64) -> Span {
+    Span { start: offset, end: offset }
+}
+
+/// Byte length of `s`.
+@inline(always)
+pub fn Span.len(s: Span) -> u64 {
+    if s.end > s.start { s.end - s.start } else { 0u64 }
+}
+
+/// Return `true` when `s` is empty.
+@inline(always)
+pub fn Span.is_empty(s: Span) -> bool {
+    s.end <= s.start
+}
+
+/// Borrow the subslice covered by `s` inside `data`.
+@inline(always)
+pub fn Span.slice(s: Span, data: [u8]) -> [u8] from { data } {
+    let n: u64 = data.len()
+    let a: u64 = if s.start <= n { s.start } else { n }
+    let b: u64 = if s.end <= n { s.end } else { n }
+    if b <= a { data[a..a] } else { data[a..b] }
+}
+
+/// Compare the bytes covered by `s` inside `data` against `target` exactly.
+@inline
+pub fn Span.eq_bytes(s: Span, data: [u8], target: [u8]) -> bool {
+    std.bytes.eq(s.slice(data), target)
+}
+
+/// ASCII lowercase helper for case-insensitive field-name comparisons.
+@inline(always)
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 0x41u8 && b <= 0x5Au8 { b + 0x20u8 } else { b }
+}
+
+/// Compare two byte slices for ASCII case-insensitive equality with 0 allocs.
+@inline
+pub fn eq_ignore_ascii_case_bytes(a: [u8], b: [u8]) -> bool {
+    let n: u64 = a.len()
+    if n != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Compare the bytes covered by `s` inside `data` against `target`
+/// case-insensitively (ASCII).
+@inline
+pub fn Span.eq_ignore_ascii_case(s: Span, data: [u8], target: [u8]) -> bool {
+    eq_ignore_ascii_case_bytes(s.slice(data), target)
+}
+
+/// 1-based line and column source position.
+@derive(Copy, Eq, Show)
+pub struct Position {
+    pub line: u64
+    pub column: u64
+}
+
+/// Construct a 1-based [[Position]].
+@inline(always)
+pub fn Position.new(line: u64, column: u64) -> Position {
+    Position { line: line, column: column }
+}
+
+/// Initial source position (`line = 1`, `column = 1`).
+@inline(always)
+pub fn Position.start() -> Position {
+    Position { line: 1u64, column: 1u64 }
+}
+
+/// Format `pos` as `"line:column"`.
+pub fn Position.to_str(pos: Position) -> str {
+    "${pos.line}:${pos.column}"
+}
+
+/// Compute 1-based `(line, column)` at byte `offset` inside `data`
+/// (called lazily on error paths only).
+@inline
+pub fn position_at(data: [u8], offset: u64) -> Position {
+    let lim: u64 = if offset <= data.len() { offset } else { data.len() }
+    let line: u64 = 1u64
+    let col: u64 = 1u64
+    let p: u64 = 0u64
+    while p < lim {
+        let b: u8 = data[p]
+        if b < 0x80u8 {
+            if b == 0x0Au8 {
+                line += 1u64
+                col = 1u64
+            } else {
+                col += 1u64
+            }
+            p += 1u64
+        } else {
+            let dec: std.text.Decoded = std.bytes.decode_utf8_at(data, p) catch {
+                std.Malformed { .. } => {
+                    col += 1u64
+                    p += 1u64
+                    continue
+                },
+            }
+            col += 1u64
+            p += dec.len
+        }
+    }
+    Position.new(line, col)
+}
+
+/// Detailed reason for a `dpkg` version syntax failure (Debian Policy §5.6.12).
+@derive(Copy, Eq, Show)
+pub enum VersionErrorKind {
+    Empty
+    EmptyEpoch
+    InvalidEpochChar
+    EmptyUpstream
+    UpstreamMustStartWithDigit
+    InvalidUpstreamChar
+    ColonWithoutEpoch
+    HyphenWithoutRevision
+    EmptyRevision
+    InvalidRevisionChar
+}
+
+/// Human-readable description of a [[VersionErrorKind]].
+@inline
+pub fn VersionErrorKind.as_str(k: VersionErrorKind) -> str {
+    match k {
+        .Empty => "empty version string",
+        .EmptyEpoch => "empty epoch before ':'",
+        .InvalidEpochChar => "non-digit character in epoch",
+        .EmptyUpstream => "empty upstream version",
+        .UpstreamMustStartWithDigit => "upstream version must start with an ASCII digit",
+        .InvalidUpstreamChar => "invalid character in upstream version",
+        .ColonWithoutEpoch => "':' in upstream version requires an explicit numeric epoch",
+        .HyphenWithoutRevision => "'-' in upstream version requires a debian revision",
+        .EmptyRevision => "empty debian revision after '-'",
+        .InvalidRevisionChar => "invalid character in debian revision",
+    }
+}
+
+/// Detailed reason for a Debian Policy §7.1 package-relations syntax failure.
+@derive(Copy, Eq, Show)
+pub enum RelationErrorKind {
+    EmptyPackageName
+    InvalidPackageName
+    InvalidArchQualifier
+    UnterminatedVersionConstraint
+    InvalidVersionOperator
+    InvalidVersionInConstraint
+    UnterminatedArchList
+    EmptyArchToken
+    UnterminatedProfileList
+    EmptyProfileToken
+    TrailingGarbage
+}
+
+/// Human-readable description of a [[RelationErrorKind]].
+@inline
+pub fn RelationErrorKind.as_str(k: RelationErrorKind) -> str {
+    match k {
+        .EmptyPackageName => "missing package name",
+        .InvalidPackageName => "invalid character in package name",
+        .InvalidArchQualifier => "invalid architecture qualifier after ':'",
+        .UnterminatedVersionConstraint => "unterminated '(' version constraint",
+        .InvalidVersionOperator => "invalid version operator (expected <<, <=, =, >=, >>)",
+        .InvalidVersionInConstraint => "invalid dpkg version inside relation constraint",
+        .UnterminatedArchList => "unterminated '[' architecture restriction list",
+        .EmptyArchToken => "empty architecture token in '[...]'",
+        .UnterminatedProfileList => "unterminated '<' build profile restriction list",
+        .EmptyProfileToken => "empty build profile token in '<...>'",
+        .TrailingGarbage => "unexpected trailing tokens in relation entry",
+    }
+}
+
+/// Recoverable error returned while parsing, validating, or formatting Deb822
+/// documents, `dpkg` versions, or package relations.
+@derive(Copy, Eq, Show)
+pub enum DebError {
+    /// Input bytes were not valid UTF-8 starting at byte `offset`.
+    InvalidUtf8 { pub pos: Position, pub offset: u64 }
+    /// Invalid Debian `dpkg` version syntax at byte `offset`.
+    InvalidVersion { pub offset: u64, pub reason: VersionErrorKind }
+    /// Numeric epoch exceeded `u32` range (`4294967295`).
+    EpochOverflow { pub offset: u64 }
+    /// Indented continuation line appeared before any field in a paragraph.
+    UnexpectedIndent { pub pos: Position, pub offset: u64 }
+    /// Non-comment, non-indented line lacked a `:` field separator.
+    MissingColon { pub pos: Position, pub offset: u64 }
+    /// Field name violated Deb822 syntax (Debian Policy §5.1).
+    InvalidFieldName { pub pos: Position, pub offset: u64 }
+    /// Continuation line contained only horizontal whitespace (Debian Policy §5.1).
+    EmptyContinuationLine { pub pos: Position, pub offset: u64 }
+    /// Package relation syntax failure (Debian Policy §7.1).
+    InvalidRelation { pub offset: u64, pub reason: RelationErrorKind }
+    /// Caller-provided fixed output buffer was too small for zero-alloc formatting.
+    BufferTooSmall { pub needed: u64, pub capacity: u64 }
+}
+
+/// Return the 1-based [[Position]] associated with `err`, if applicable.
+@inline
+pub fn DebError.position(err: DebError) -> Option<Position> {
+    match err {
+        .InvalidUtf8 { pos, .. }
+        | .UnexpectedIndent { pos, .. }
+        | .MissingColon { pos, .. }
+        | .InvalidFieldName { pos, .. }
+        | .EmptyContinuationLine { pos, .. } => .Some(pos),
+        .InvalidVersion { .. }
+        | .EpochOverflow { .. }
+        | .InvalidRelation { .. }
+        | .BufferTooSmall { .. } => .None,
+    }
+}
+
+/// Return a human-readable diagnostic message describing `err`.
+pub fn DebError.message(err: DebError) -> str {
+    match err {
+        .InvalidUtf8 { pos, offset } =>
+            "invalid UTF-8 at ${pos.line}:${pos.column} (byte offset $offset)",
+        .InvalidVersion { offset, reason } => {
+            let desc: str = reason.as_str()
+            "invalid dpkg version at byte offset $offset: $desc"
+        },
+        .EpochOverflow { offset } =>
+            "dpkg version epoch overflow (> u32::MAX) at byte offset $offset",
+        .UnexpectedIndent { pos, .. } =>
+            "unexpected indentation without preceding field at ${pos.line}:${pos.column}",
+        .MissingColon { pos, .. } =>
+            "missing ':' separator in field line at ${pos.line}:${pos.column}",
+        .InvalidFieldName { pos, .. } =>
+            "invalid deb822 field name at ${pos.line}:${pos.column}",
+        .EmptyContinuationLine { pos, .. } =>
+            "empty continuation line (whitespace only) at ${pos.line}:${pos.column}",
+        .InvalidRelation { offset, reason } => {
+            let desc: str = reason.as_str()
+            "invalid package relation at byte offset $offset: $desc"
+        },
+        .BufferTooSmall { needed, capacity } =>
+            "buffer too small: needed $needed bytes, capacity $capacity",
+    }
+}
+
+/// Validate that `data` is valid UTF-8 using SIMD fast-path; on failure compute
+/// the exact byte offset and 1-based `(line, column)` position.
+@inline
+pub fn validate_utf8(data: [u8]) fails { DebError } {
+    if std.bytes.is_valid_utf8(data) {
+        return
+    }
+    let n: u64 = data.len()
+    let p: u64 = 0u64
+    while p < n {
+        if data[p] < 0x80u8 {
+            p += 1u64
+        } else {
+            let dec: std.text.Decoded = std.bytes.decode_utf8_at(data, p) catch {
+                std.Malformed { .. } => {
+                    fail .InvalidUtf8 { pos: position_at(data, p), offset: p }
+                },
+            }
+            p += dec.len
+        }
+    }
+    fail .InvalidUtf8 { pos: position_at(data, n), offset: n }
+}
+
+/// Convert a UTF-8 validated byte slice into an owned `str`.
+@inline
+pub fn slice_to_str(slice: [u8]) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(slice.len())
+    b.push_bytes(slice)
+    b.into_str_lossy()
+}

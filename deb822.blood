@@ -1,0 +1,625 @@
+/// Owned Deb822 DOM (`Deb822Document`, `Paragraph`, `Field`) and canonical
+/// serializer (`Deb822Writer`, `to_deb822`, zero-alloc `write_into`) per
+/// Debian Policy Manual §5.1.
+namespace deb822_dpkg
+
+/// A single `Name: Value` field in a Deb822 paragraph.
+///
+/// Multi-line values store logical lines joined by `'\n'`. For `Description`
+/// and multiline fields, lines containing a single `'.'` represent blank
+/// logical paragraphs (decoded by `Field.multiline_value` / `Paragraph.get_multiline`).
+@derive(Eq, Show)
+pub struct Field {
+    pub name: str
+    pub value: str
+}
+
+/// Construct a new [[Field]].
+pub fn Field.new(name: str, value: str) -> Field {
+    Field { name: name.clone(), value: value.clone() }
+}
+
+/// Return the folded (single-line whitespace-normalized) view of `f.value`
+/// per Debian Policy §5.1 folded fields (`Depends`, `Uploaders`, etc.).
+pub fn Field.folded_value(f: Field) -> str {
+    let n: u64 = f.value.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    let pending_space: bool = false
+    let started: bool = false
+
+    while i < n {
+        let b: u8 = f.value.byte(i)
+        if b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 {
+            if started {
+                pending_space = true
+            }
+        } else {
+            if pending_space {
+                out.push_byte(0x20u8)
+                pending_space = false
+            }
+            out.push_byte(b)
+            started = true
+        }
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+/// Return the Debian Policy §5.1 multiline view of `f.value`: decodes
+/// continuation lines consisting solely of `'.'` into empty logical lines `""`.
+pub fn Field.multiline_value(f: Field) -> str {
+    let raw: [u8] = f.value
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let p: u64 = 0u64
+    let line_idx: u64 = 0u64
+
+    while p <= n {
+        let nl: u64 = std.bytes.find_byte(raw, p, n, 0x0Au8)
+        let line_end: u64 = if nl > p && raw[nl - 1u64] == 0x0Du8 { nl - 1u64 } else { nl }
+        if line_idx > 0u64 {
+            out.push_byte(0x0Au8)
+        }
+        let line_bs: [u8] = raw[p..line_end]
+        if line_idx > 0u64 && line_bs.len() == 1u64 && line_bs[0u64] == 0x2Eu8 {
+            // Single '.' on a continuation line represents an empty logical line.
+        } else {
+            out.push_bytes(line_bs)
+        }
+        line_idx += 1u64
+        if nl >= n {
+            break
+        }
+        p = nl + 1u64
+    }
+    out.into_str_lossy()
+}
+
+/// Return the first-line synopsis of a Debian `Description` field.
+pub fn Field.short_description(f: Field) -> str {
+    let raw: [u8] = f.value
+    let n: u64 = raw.len()
+    let nl: u64 = std.bytes.find_byte(raw, 0u64, n, 0x0Au8)
+    let end: u64 = if nl > 0u64 && raw[nl - 1u64] == 0x0Du8 { nl - 1u64 } else { nl }
+    f.value[0u64..end].clone()
+}
+
+/// Return the extended multi-line body of a Debian `Description` field (lines
+/// after the synopsis, with `.` decoded to empty lines), or `.None` if single-line.
+pub fn Field.long_description(f: Field) -> Option<str> {
+    let raw: [u8] = f.value
+    let n: u64 = raw.len()
+    let nl: u64 = std.bytes.find_byte(raw, 0u64, n, 0x0Au8)
+    if nl >= n {
+        return .None
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n - nl)
+    let p: u64 = nl + 1u64
+    let first: bool = true
+    while p <= n {
+        let next_nl: u64 = std.bytes.find_byte(raw, p, n, 0x0Au8)
+        let le: u64 = if next_nl > p && raw[next_nl - 1u64] == 0x0Du8 {
+            next_nl - 1u64
+        } else {
+            next_nl
+        }
+        if !first {
+            out.push_byte(0x0Au8)
+        }
+        let line_bs: [u8] = raw[p..le]
+        if !(line_bs.len() == 1u64 && line_bs[0u64] == 0x2Eu8) {
+            out.push_bytes(line_bs)
+        }
+        first = false
+        if next_nl >= n {
+            break
+        }
+        p = next_nl + 1u64
+    }
+    let body: str = out.into_str_lossy()
+    .Some(move body)
+}
+
+/// A Deb822 paragraph (stanza) containing ordered [[Field]] entries.
+@derive(Eq, Show)
+pub struct Paragraph {
+    pub fields: Vec<Field>
+}
+
+/// Construct an empty [[Paragraph]].
+pub fn Paragraph.new() -> Paragraph {
+    Paragraph { fields: [] }
+}
+
+/// Number of fields in `p`.
+@inline(always)
+pub fn Paragraph.len(p: Paragraph) -> u64 {
+    p.fields.len()
+}
+
+/// Return `true` when `p` contains no fields.
+@inline(always)
+pub fn Paragraph.is_empty(p: Paragraph) -> bool {
+    p.fields.is_empty()
+}
+
+/// Look up the first field matching `name` (ASCII case-insensitive) and return
+/// a view of its value.
+pub fn Paragraph.get_case_insensitive(p: Paragraph, name: str) -> Option<view str> from { p } {
+    let i: u64 = 0u64
+    while i < p.fields.len() {
+        if eq_ignore_ascii_case_bytes(p.fields[i].name, name) {
+            return .Some(p.fields[i].value)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Shorthand alias for [[Paragraph.get_case_insensitive]].
+@inline(always)
+pub fn Paragraph.get(p: Paragraph, name: str) -> Option<view str> from { p } {
+    p.get_case_insensitive(name)
+}
+
+/// Return `true` when `p` contains at least one field matching `name` (ASCII case-insensitive).
+@inline
+pub fn Paragraph.contains_field(p: Paragraph, name: str) -> bool {
+    p.get_case_insensitive(name).is_some()
+}
+
+/// Return cloned values for every field matching `name` (ASCII case-insensitive).
+pub fn Paragraph.get_all(p: Paragraph, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < p.fields.len() {
+        if eq_ignore_ascii_case_bytes(p.fields[i].name, name) {
+            out.push(p.fields[i].value.clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Look up `name` (ASCII case-insensitive) and return its folded single-line value.
+pub fn Paragraph.get_folded(p: Paragraph, name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < p.fields.len() {
+        if eq_ignore_ascii_case_bytes(p.fields[i].name, name) {
+            return .Some(p.fields[i].folded_value())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Look up `name` (ASCII case-insensitive) and return its multiline value
+/// (with `.` continuation lines decoded into blank lines).
+pub fn Paragraph.get_multiline(p: Paragraph, name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < p.fields.len() {
+        if eq_ignore_ascii_case_bytes(p.fields[i].name, name) {
+            return .Some(p.fields[i].multiline_value())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Update an existing field matching `name` (ASCII case-insensitive, preserving
+/// original key casing) or append a new field if absent.
+pub fn Paragraph.set_field(mut p: Paragraph, name: str, value: str) {
+    let updated: Vec<Field> = Vec.with_capacity(p.fields.len() + 1u64)
+    let replaced: bool = false
+    let old: Vec<Field> = std.mem.take(mut p.fields)
+    for f in move old {
+        if !replaced && eq_ignore_ascii_case_bytes(f.name, name) {
+            updated.push(Field { name: f.name.clone(), value: value.clone() })
+            replaced = true
+        } else {
+            updated.push(move f)
+        }
+    }
+    if !replaced {
+        updated.push(Field.new(name, value))
+    }
+    p.fields = move updated
+}
+
+/// Append a new field without checking for duplicates.
+pub fn Paragraph.insert_field(mut p: Paragraph, name: str, value: str) {
+    p.fields.push(Field.new(name, value))
+}
+
+/// Remove every field matching `name` (ASCII case-insensitive). Returns `true`
+/// if at least one field was removed.
+pub fn Paragraph.remove_field(mut p: Paragraph, name: str) -> bool {
+    let kept: Vec<Field> = Vec.with_capacity(p.fields.len())
+    let removed: bool = false
+    let old: Vec<Field> = std.mem.take(mut p.fields)
+    for f in move old {
+        if eq_ignore_ascii_case_bytes(f.name, name) {
+            removed = true
+        } else {
+            kept.push(move f)
+        }
+    }
+    p.fields = move kept
+    removed
+}
+
+/// Parse the paragraph's `Version` field as a strict [[DebVersion]], if present.
+pub fn Paragraph.parse_version(p: Paragraph) -> Option<DebVersion> fails { DebError } {
+    let .Some(vs) = p.get_case_insensitive("Version") else {
+        return .None
+    }
+    let parsed: DebVersion = DebVersion.parse_bytes(vs)?
+    .Some(move parsed)
+}
+
+/// A parsed Deb822 document containing ordered [[Paragraph]] stanzas.
+@derive(Eq, Show)
+pub struct Deb822Document {
+    pub paragraphs: Vec<Paragraph>
+}
+
+/// Construct an empty [[Deb822Document]].
+pub fn Deb822Document.new() -> Deb822Document {
+    Deb822Document { paragraphs: [] }
+}
+
+/// Number of paragraphs in `doc`.
+@inline(always)
+pub fn Deb822Document.len(doc: Deb822Document) -> u64 {
+    doc.paragraphs.len()
+}
+
+/// Return `true` when `doc` contains no paragraphs.
+@inline(always)
+pub fn Deb822Document.is_empty(doc: Deb822Document) -> bool {
+    doc.paragraphs.is_empty()
+}
+
+/// Find the first paragraph whose `Package` (or `Source`) field equals `name`.
+pub fn Deb822Document.find_package(
+    doc: Deb822Document,
+    name: str,
+) -> Option<view Paragraph> from { doc } {
+    let i: u64 = 0u64
+    while i < doc.paragraphs.len() {
+        if doc.paragraphs[i].get_case_insensitive("Package") is .Some(pkg) {
+            if pkg == name {
+                return doc.paragraphs.get_view(i)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Materialize the logical `'\n'`-joined value of a [[FieldSpan]] into an owned `str`
+/// (exact parity with `deb822-lossless` `Entry::value()`).
+priv fn materialize_field_value(f: FieldSpan, data: [u8]) -> str {
+    if f.continuation_lines == 0u32 {
+        if !f.has_first_line_value {
+            return ""
+        }
+        return slice_to_str(f.first_line.slice(data))
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(f.raw_value().len())
+    let first: bool = true
+    let vit: ValueLineIter = f.value_lines()
+    loop {
+        let .Some(ls) = vit.next(data) else { break }
+        if !first {
+            out.push_byte(0x0Au8)
+        }
+        out.push_bytes(ls.slice(data))
+        first = false
+    }
+    out.into_str_lossy()
+}
+
+/// Parse raw UTF-8 Deb822 bytes into an owned [[Deb822Document]].
+pub fn Deb822Document.parse(data: [u8]) -> Deb822Document fails { DebError } {
+    validate_utf8(data)?
+    let paragraphs: Vec<Paragraph> = []
+    let pit: ParagraphIter = ParagraphIter.from_range(0u64, data.len())
+
+    loop {
+        let .Some(pspan) = pit.next(data)? else { break }
+        let fields: Vec<Field> = Vec.with_capacity(pspan.field_count)
+        let fit: FieldIter = pspan.fields()
+        loop {
+            let .Some(fspan) = fit.next(data)? else { break }
+            let k: str = slice_to_str(fspan.name.slice(data))
+            let v: str = materialize_field_value(fspan, data)
+            fields.push(Field { name: move k, value: move v })
+        }
+        paragraphs.push(Paragraph { fields: move fields })
+    }
+
+    Deb822Document { paragraphs: move paragraphs }
+}
+
+/// Parse a UTF-8 Deb822 string into an owned [[Deb822Document]].
+pub fn Deb822Document.parse_str(s: str) -> Deb822Document fails { DebError } {
+    Deb822Document.parse(s)?
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Deb822 Writer
+// ---------------------------------------------------------------------------
+
+/// Canonical writer for Deb822 documents (`Packages`, `Sources`, `debian/control`).
+///
+/// Formats single-line fields as `Name: Value\n`, multi-line fields with
+/// configurable space indentation (default `1` space per Debian Policy §5.1),
+/// automatically encodes empty logical lines inside multi-line values as ` .\n`
+/// so output is always valid Deb822 and round-trips cleanly.
+pub struct Deb822Writer {
+    priv buf: std.bytes.Bytes
+    priv indent_spaces: u64
+    priv paragraph_count: u64
+}
+
+/// Construct a new [[Deb822Writer]] with standard 1-space continuation indentation.
+pub fn Deb822Writer.new() -> Deb822Writer {
+    Deb822Writer {
+        buf: std.bytes.Bytes.new(),
+        indent_spaces: 1u64,
+        paragraph_count: 0u64,
+    }
+}
+
+/// Construct a [[Deb822Writer]] with `spaces` spaces for continuation lines
+/// (minimum `1` space enforced per Debian Policy §5.1).
+pub fn Deb822Writer.with_indent(spaces: u64) -> Deb822Writer {
+    let ind: u64 = if spaces == 0u64 { 1u64 } else { spaces }
+    Deb822Writer {
+        buf: std.bytes.Bytes.new(),
+        indent_spaces: ind,
+        paragraph_count: 0u64,
+    }
+}
+
+/// Push `count` ASCII space bytes onto `buf`.
+@inline
+priv fn push_spaces(mut buf: std.bytes.Bytes, count: u64) {
+    let i: u64 = 0u64
+    while i < count {
+        buf.push_byte(0x20u8)
+        i += 1u64
+    }
+}
+
+/// Write a single `Field` into `buf` using `indent_spaces` continuation spaces.
+priv fn push_field_canonical(mut buf: std.bytes.Bytes, name: str, value: str, indent_spaces: u64) {
+    buf.push_str(name)
+    buf.push_byte(0x3Au8) // ':'
+    let raw: [u8] = value
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        buf.push_byte(0x0Au8)
+        return
+    }
+    let nl: u64 = std.bytes.find_byte(raw, 0u64, n, 0x0Au8)
+    let first_end: u64 = if nl > 0u64 && raw[nl - 1u64] == 0x0Du8 { nl - 1u64 } else { nl }
+    if first_end > 0u64 {
+        buf.push_byte(0x20u8)
+        buf.push_bytes(raw[0u64..first_end])
+    }
+    buf.push_byte(0x0Au8)
+
+    if nl >= n {
+        return
+    }
+    let p: u64 = nl + 1u64
+    while p <= n {
+        let next_nl: u64 = std.bytes.find_byte(raw, p, n, 0x0Au8)
+        let le: u64 = if next_nl > p && raw[next_nl - 1u64] == 0x0Du8 {
+            next_nl - 1u64
+        } else {
+            next_nl
+        }
+        push_spaces(mut buf, indent_spaces)
+        if p == le {
+            // Empty logical line inside a multi-line value is encoded as '.'.
+            buf.push_byte(0x2Eu8)
+        } else {
+            buf.push_bytes(raw[p..le])
+        }
+        buf.push_byte(0x0Au8)
+        if next_nl >= n {
+            break
+        }
+        p = next_nl + 1u64
+    }
+}
+
+/// Write a single `name: value` field directly to `w`.
+pub fn Deb822Writer.write_field(mut w: Deb822Writer, name: str, value: str) {
+    push_field_canonical(mut w.buf, name, value, w.indent_spaces)
+}
+
+/// Write a comment line (`# text\n`) to `w`.
+pub fn Deb822Writer.write_comment(mut w: Deb822Writer, text: str) {
+    w.buf.push_byte(0x23u8)
+    if !text.is_empty() {
+        w.buf.push_byte(0x20u8)
+        w.buf.push_str(text)
+    }
+    w.buf.push_byte(0x0Au8)
+}
+
+/// Write a full [[Paragraph]] to `w`, inserting a blank separator line before
+/// subsequent paragraphs.
+pub fn Deb822Writer.write_paragraph(mut w: Deb822Writer, p: Paragraph) {
+    if p.fields.is_empty() {
+        return
+    }
+    if w.paragraph_count > 0u64 {
+        w.buf.push_byte(0x0Au8)
+    }
+    let i: u64 = 0u64
+    while i < p.fields.len() {
+        push_field_canonical(mut w.buf, p.fields[i].name, p.fields[i].value, w.indent_spaces)
+        i += 1u64
+    }
+    w.paragraph_count += 1u64
+}
+
+/// Write all paragraphs of `doc` to `w`.
+pub fn Deb822Writer.write_document(mut w: Deb822Writer, doc: Deb822Document) {
+    let i: u64 = 0u64
+    while i < doc.paragraphs.len() {
+        w.write_paragraph(doc.paragraphs[i])
+        i += 1u64
+    }
+}
+
+/// Consume `w` and return the canonical UTF-8 Deb822 string.
+pub fn Deb822Writer.finish(move w: Deb822Writer) -> str {
+    w.buf.into_str_lossy()
+}
+
+/// Append canonical Deb822 serialization of `doc` onto `out`.
+pub fn Deb822Document.push_into(doc: Deb822Document, mut out: std.bytes.Bytes) {
+    let written_paras: u64 = 0u64
+    let i: u64 = 0u64
+    while i < doc.paragraphs.len() {
+        let p: view Paragraph = doc.paragraphs[i]
+        if !p.fields.is_empty() {
+            if written_paras > 0u64 {
+                out.push_byte(0x0Au8)
+            }
+            let fi: u64 = 0u64
+            while fi < p.fields.len() {
+                push_field_canonical(mut out, p.fields[fi].name, p.fields[fi].value, 1u64)
+                fi += 1u64
+            }
+            written_paras += 1u64
+        }
+        i += 1u64
+    }
+}
+
+/// Serialize `doc` to a canonical Deb822 string.
+pub fn Deb822Document.to_deb822(doc: Deb822Document) -> str {
+    let w: Deb822Writer = Deb822Writer.new()
+    w.write_document(doc)
+    w.finish()
+}
+
+/// Serialize `doc` directly into caller-provided `dst` with **0 heap allocations**.
+/// Returns the exact number of bytes written.
+pub fn Deb822Document.write_into(doc: Deb822Document, mut dst: [u8]) -> u64 fails { DebError } {
+    let cap: u64 = dst.len()
+    let pos: u64 = 0u64
+    let written_paras: u64 = 0u64
+    let i: u64 = 0u64
+
+    while i < doc.paragraphs.len() {
+        let p: view Paragraph = doc.paragraphs[i]
+        if !p.fields.is_empty() {
+            if written_paras > 0u64 {
+                if pos >= cap {
+                    fail .BufferTooSmall { needed: pos + 1u64, capacity: cap }
+                }
+                dst[pos] = 0x0Au8
+                pos += 1u64
+            }
+            let fi: u64 = 0u64
+            while fi < p.fields.len() {
+                let f: view Field = p.fields[fi]
+                let kn: u64 = f.name.len()
+                if pos + kn + 1u64 > cap {
+                    fail .BufferTooSmall { needed: pos + kn + 1u64, capacity: cap }
+                }
+                let ki: u64 = 0u64
+                while ki < kn {
+                    dst[pos] = f.name.byte(ki)
+                    pos += 1u64
+                    ki += 1u64
+                }
+                dst[pos] = 0x3Au8
+                pos += 1u64
+
+                let raw: [u8] = f.value
+                let vn: u64 = raw.len()
+                if vn == 0u64 {
+                    if pos >= cap {
+                        fail .BufferTooSmall { needed: pos + 1u64, capacity: cap }
+                    }
+                    dst[pos] = 0x0Au8
+                    pos += 1u64
+                } else {
+                    let nl: u64 = std.bytes.find_byte(raw, 0u64, vn, 0x0Au8)
+                    let fe: u64 = if nl > 0u64 && raw[nl - 1u64] == 0x0Du8 { nl - 1u64 } else { nl }
+                    if fe > 0u64 {
+                        if pos + 1u64 + fe > cap {
+                            fail .BufferTooSmall { needed: pos + 1u64 + fe, capacity: cap }
+                        }
+                        dst[pos] = 0x20u8
+                        pos += 1u64
+                        let vi: u64 = 0u64
+                        while vi < fe {
+                            dst[pos] = raw[vi]
+                            pos += 1u64
+                            vi += 1u64
+                        }
+                    }
+                    if pos >= cap {
+                        fail .BufferTooSmall { needed: pos + 1u64, capacity: cap }
+                    }
+                    dst[pos] = 0x0Au8
+                    pos += 1u64
+
+                    if nl < vn {
+                        let lp: u64 = nl + 1u64
+                        while lp <= vn {
+                            let nnl: u64 = std.bytes.find_byte(raw, lp, vn, 0x0Au8)
+                            let le: u64 = if nnl > lp && raw[nnl - 1u64] == 0x0Du8 {
+                                nnl - 1u64
+                            } else {
+                                nnl
+                            }
+                            let seg_len: u64 = if lp == le { 1u64 } else { le - lp }
+                            if pos + 1u64 + seg_len + 1u64 > cap {
+                                fail .BufferTooSmall {
+                                    needed: pos + 1u64 + seg_len + 1u64,
+                                    capacity: cap,
+                                }
+                            }
+                            dst[pos] = 0x20u8
+                            pos += 1u64
+                            if lp == le {
+                                dst[pos] = 0x2Eu8
+                                pos += 1u64
+                            } else {
+                                let ci: u64 = lp
+                                while ci < le {
+                                    dst[pos] = raw[ci]
+                                    pos += 1u64
+                                    ci += 1u64
+                                }
+                            }
+                            dst[pos] = 0x0Au8
+                            pos += 1u64
+                            if nnl >= vn {
+                                break
+                            }
+                            lp = nnl + 1u64
+                        }
+                    }
+                }
+                fi += 1u64
+            }
+            written_paras += 1u64
+        }
+        i += 1u64
+    }
+    pos
+}

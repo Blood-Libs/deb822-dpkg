@@ -161,6 +161,27 @@ assert summary.version_count == 1u64
   (full Debian `dpkg-architecture` wildcard tables such as `linux-any` vs `amd64`
   OS/CPU tuple expansion are left for a future release).
 
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `deb822-lossless` 0.5.21 + `debversion` 0.5.7 using identical fixtures, identical FNV-1a 64-bit output checksums (`6891913954489505213`), ABBA interleaving, and `5×` liveness gates. Full harness and all 260 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 257-deb822-dpkg Benchmark Workload (Deb822 `Packages` Index Parsing & `dpkg` Version Comparison)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.282 ms/call | 1.943 ms/call | **Blood 6.88× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 1888 KiB | 4756 KiB | -60% |
+| **Native ELF binary** (stripped release) | 164.2 KiB | 1707.6 KiB | -90% |
+| **Release build time** (cold) | 2.2s | 12.9s | 5.9× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.317 ms/call | 3.193 ms/call | **Blood 10.08× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 28.5 KiB / **10.2 KiB** | 1060.4 KiB / 344.9 KiB | -97% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 20.8 KiB / **9.0 KiB** | 831.3 KiB / 300.4 KiB | -97% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=50 executed=50 passed=50 failed=0 skipped=0 refused=0` (1.02s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 6.88× faster natively** (`0.282 ms` vs `1.943 ms`) and **Blood is 10.08× faster in WASM32** (-97% `Oz` gz), with `0 unsafe`, `caps: []`, -90% native ELF, and -60% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
+
 ## Credits & License
 
 Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE)).

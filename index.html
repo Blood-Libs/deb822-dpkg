@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>deb822-dpkg | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="deb822-dpkg (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Debian RFC 822 (control/Packages/Sources) &amp; dpkg version codec: zero-alloc D">
+  <link rel="canonical" href="https://blood-libs.github.io/deb822-dpkg/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="deb822-dpkg | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="deb822-dpkg (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Debian RFC 822 (control/Packages/Sources) &amp; dpkg version codec: zero-alloc D">
+  <meta property="og:url" content="https://blood-libs.github.io/deb822-dpkg/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="deb822-dpkg | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="deb822-dpkg (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Debian RFC 822 (control/Packages/Sources) &amp; dpkg version codec: zero-alloc D">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "deb822-dpkg", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Debian RFC 822 (control/Packages/Sources) & dpkg version codec: zero-alloc DebVersionView/verrevcmp, SIMD ParagraphIter/FieldIter, Policy §7.1 relations & canonical writer", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/deb822-dpkg", "url": "https://blood-libs.github.io/deb822-dpkg/", "license": "https://opensource.org/licenses/Apache-2.0", "keywords": ["blood", "blood-lang", "deb822", "debian", "dpkg", "packaging", "parser", "wasm32", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">deb822-dpkg</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/deb822-dpkg" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>deb822-dpkg</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Debian RFC 822 (control/Packages/Sources) &amp; dpkg version codec: zero-alloc DebVersionView/verrevcmp, SIMD ParagraphIter/FieldIter, Policy §7.1 relations &amp; canonical writer</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>Apache-2.0</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">50/50 native passed</strong> (1.02s)</span><span>Upstream <strong>deb822-lossless 0.5.21 + debversion 0.5.7</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/deb822-dpkg" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/deb822-dpkg/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/deb822-dpkg@v0.1.0 --name deb822_dpkg</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;deb822_dpkg&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 6.88x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:14.5%"></div></div><span class="bar-val">0.282 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">1.943 ms</span></div>
+              <p class="bench-note">121 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 10.08x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:9.9%"></div></div><span class="bar-val">0.317 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">3.193 ms</span></div>
+              <p class="bench-note">91 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-90% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:9.6%"></div></div><span class="bar-val">164.2 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">1707.6 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>9.0 KiB</strong> vs Rust 300.4 KiB (-97%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-60% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:39.7%"></div></div><span class="bar-val">1888 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">4756 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">271483 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">6891913954489505213</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 5.05x / Rust 4.73x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">5d105b50ee56ccf975e01625810612d0213879213c0273a72089c2d3a2315849</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 6.88× faster natively</strong> (<code>0.282 ms</code> vs <code>1.943 ms</code>) and <strong>Blood is 10.08× faster in WASM32</strong> (-97% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -90% native ELF, and -60% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, sans-I/O, zero-allocation <strong>Debian Deb822</strong> (<code>Packages</code>, <code>Sources</code>, <code>Release</code>, <code>.dsc</code>, <code>debian/control</code>), <strong><code>dpkg</code> version</strong> (<code>verrevcmp</code>), and <strong>package relationship</strong> (<code>Depends</code>, <code>Build-Depends</code>, <code>Provides</code>, <code>Breaks</code>, <code>Conflicts</code>) library in pure <strong>Blood <code>v0.0.26</code></strong>, implementing <strong>Debian Policy Manual §5.1, §5.6.12, and §7.1</strong> with semantic parity against <a href="https://github.com/jelmer/debversion-rs" rel="noopener"><code>jelmer/debversion-rs</code></a> (<code>0.5.7</code>) and <a href="https://github.com/jelmer/debian-parsers" rel="noopener"><code>jelmer/debian-parsers</code></a> (<code>deb822-lossless 0.5.21</code> / <code>deb822-fast 0.2.3</code>).</p>
+<h2 id="doc-capabilities-scope">Capabilities &amp; Scope<a class="heading-anchor" href="#doc-capabilities-scope" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Zero-Allocation <code>dpkg</code> Version Engine (<code>version.blood</code>, Debian Policy §5.6.12):</strong></li><li><code>@derive(Copy)</code> <code>DebVersionView</code> (<code>epoch: Option&lt;u32&gt;</code>, <code>upstream: Span</code>, <code>revision: Option&lt;Span&gt;</code>) plus owned <code>DebVersion</code>.</li><li>Strict Debian Policy §5.6.12 validation (<code>epoch</code> decimal <code>u32</code>, <code>upstream</code> starts with ASCII digit, <code>[A-Za-z0-9.+:~-]</code> with no <code>:</code> without epoch and no <code>-</code> without revision) plus <code>parse_version_view_lenient</code> / <code>DebVersion.parse_lenient</code> for legacy underscore versions.</li><li>Exact <code>dpkg</code> <code>verrevcmp</code> comparator (<code>verrevcmp_bytes</code>, <code>cmp_version_views</code>, <code>cmp_version_str</code>): <code>~</code> sorts before everything (including end-of-string), letters sort before non-letters (<code>~ &lt; end &lt; A-Z &lt; a-z &lt; other</code>), and arbitrary-length numeric segments compare numerically ignoring leading zeros with <strong>0 heap allocations</strong> (no BigInt allocation even on 40+ digit numbers).</li><li>Helpers: <code>is_native_package</code>, <code>format_version_into</code> (zero-alloc), <code>DebVersion.canonicalize</code>, <code>is_bin_nmu</code> / <code>bin_nmu_count</code>, <code>is_nmu</code> / <code>nmu_count</code>, <code>eq_dpkg</code>, <code>lt</code>/<code>le</code>/<code>gt</code>/<code>ge</code>.</li><li><strong>Zero-Allocation SIMD Deb822 Streaming Scanner (<code>stream.blood</code>, Debian Policy §5.1):</strong></li><li><code>@derive(Copy)</code> <code>ParagraphIter</code>, <code>FieldIter</code>, <code>ValueLineIter</code>, <code>ParagraphSpan</code>, <code>FieldSpan</code> (56 bytes), <code>ParagraphSpan.get_field</code> (ASCII case-insensitive), <code>scan_deb822_summary</code>, <code>fold_deb822_stream</code>, and <code>fold_deb822_stream_counted</code>.</li><li>Powered by SIMD <code>std.bytes.find_byte</code> and <code>std.bytes.is_valid_utf8</code>; handles blank-line paragraph separators, <code>#</code> comments (top-level, inter-paragraph, and field-embedded), indented continuation lines, empty first-line values, colon/hash-prefixed continuation values, and LF/CRLF line endings with <strong>0 heap allocations</strong>.</li><li><strong>Owned Deb822 DOM &amp; Canonical Writer (<code>deb822.blood</code>):</strong></li><li><code>Deb822Document</code>, <code>Paragraph</code>, and <code>Field</code> with <code>get_case_insensitive</code> / <code>get</code>, <code>get_all</code>, <code>get_folded</code>, <code>get_multiline</code> (<code> .</code> decoded to empty lines), <code>short_description</code> / <code>long_description</code>, <code>set_field</code> (case-preserving), <code>insert_field</code>, <code>remove_field</code>, <code>find_package</code>, and <code>parse_version</code>.</li><li><code>Deb822Writer</code> (configurable continuation indentation, comment emission, automatic <code> .</code> blank-line encoding), <code>to_deb822</code>, <code>push_into</code>, and zero-alloc <code>write_into</code> with exact idempotent round-trip.</li><li><strong>Package Relationships Parser &amp; Evaluator (<code>relations.blood</code>, Debian Policy §7.1):</strong></li><li>Parses comma-separated clauses, <code>|</code> alternatives, <code>:arch</code> multi-arch qualifiers, <code>(&lt;&lt; | &lt;= | = | &gt;= | &gt;&gt; version)</code> constraints evaluated via exact <code>dpkg</code> ordering (plus zero-alloc <code>parse_version_constraint_view</code> / <code>VersionConstraintView.satisfied_by</code>), <code>[linux-any !i386]</code> architecture restrictions (<code>arch_matches</code>), <code>&lt;!nocheck !nodoc&gt; &lt;cross&gt;</code> DNF build profiles (<code>profiles_match</code>), and debhelper <code>${shlibs:Depends}</code> substvars.</li></ul>
+<h2 id="doc-design-highlights">Design Highlights<a class="heading-anchor" href="#doc-design-highlights" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Pure &amp; freestanding:</strong> <code>caps: []</code>, <code>0 unsafe</code>, <code>0 extern service</code>, <strong>0 external dependencies</strong> (<code>std</code> only) — compiles identically on native LLVM, BIR VM, and freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports).</li><li><strong>Proven zero-allocation hot paths:</strong> <code>parse_version_view</code>, <code>cmp_version_views</code>, <code>cmp_version_str</code>, <code>verrevcmp_bytes</code> (40+ digit numbers), <code>is_native_package</code>, <code>format_version_into</code>, <code>parse_version_constraint_view</code>, <code>ParagraphIter</code>, <code>FieldIter</code>, <code>ValueLineIter</code>, <code>ParagraphSpan.get_field</code>, <code>scan_deb822_summary</code>, <code>fold_deb822_stream</code>, and <code>Deb822Document.write_into</code> all pass <code>@budget(max_heap_allocs: 0)</code> verification in the Blood BIR VM.</li><li><strong>Property-tested &amp; fuzz-hardened:</strong> 50 tests covering classic <code>dpkg</code> version chains, Policy §5.6.12 validation, <code>Packages</code>/<code>Sources</code>/<code>Release</code>/<code>.dsc</code> parsing, relations, <code>@budget(max_heap_allocs: 0)</code> proofs, differential FNV-1a streaming-vs-owned verification, <code>std.Tape</code> total-order axioms (reflexivity, antisymmetry, transitivity) &amp; round-trip properties, and arbitrary-byte zero-trap fuzzing.</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>deb822_dpkg</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_pkg_tool&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;deb822_dpkg&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/deb822-dpkg&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-zero-allocation-dpkg-version-comparison-budgetmax-heap-allocs-0">Zero-Allocation <code>dpkg</code> Version Comparison (<code>@budget(max_heap_allocs: 0)</code>)<a class="heading-anchor" href="#doc-zero-allocation-dpkg-version-comparison-budgetmax-heap-allocs-0" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">assert</span> deb822_dpkg.cmp_version_str(<span class="tok-str">&quot;1.0~beta1&quot;</span>, <span class="tok-str">&quot;1.0~rc1&quot;</span>)? == .Less
+<span class="tok-kw">assert</span> deb822_dpkg.cmp_version_str(<span class="tok-str">&quot;1.0~rc1&quot;</span>, <span class="tok-str">&quot;1.0&quot;</span>)? == .Less
+<span class="tok-kw">assert</span> deb822_dpkg.cmp_version_str(<span class="tok-str">&quot;1.00&quot;</span>, <span class="tok-str">&quot;1.0&quot;</span>)? == .Equal
+<span class="tok-kw">assert</span> deb822_dpkg.cmp_version_str(<span class="tok-str">&quot;1.0-0&quot;</span>, <span class="tok-str">&quot;1.0&quot;</span>)? == .Equal
+<span class="tok-kw">assert</span> deb822_dpkg.cmp_version_str(<span class="tok-str">&quot;1.0-1&quot;</span>, <span class="tok-str">&quot;1:0.1&quot;</span>)? == .Less
+
+<span class="tok-kw">let</span> v: deb822_dpkg.DebVersionView = deb822_dpkg.parse_version_view(<span class="tok-str">&quot;2:5.10.0-1~bpo12+1&quot;</span>)?
+<span class="tok-kw">assert</span> v.epoch == .Some(<span class="tok-num">2u32</span>)
+<span class="tok-kw">assert</span> !deb822_dpkg.is_native_package(v)</code></pre></div>
+<h3 id="doc-deb822-parsing-streaming-package-relations">Deb822 Parsing, Streaming &amp; Package Relations<a class="heading-anchor" href="#doc-deb822-parsing-streaming-package-relations" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> raw: <span class="tok-type">str</span> = <span class="tok-str">&quot;&quot;</span><span class="tok-str">&quot;
+Package: demo-tool
+Version: 1:2.4.0+dfsg-1~bpo12+1
+Architecture: amd64
+Depends: libc6 (&gt;= 2.36), libssl3 (&lt;&lt; 4.0~) | libssl1.1 (&gt;= 1.1.1)
+Description: fast Debian control utility
+ Processes Deb822 control files cleanly.
+ .
+ Supports Packages, Sources, and Release indices.
+&quot;</span><span class="tok-str">&quot;&quot;</span>
+
+<span class="tok-kw">let</span> doc: deb822_dpkg.Deb822Document = deb822_dpkg.Deb822Document.parse_str(raw)?
+<span class="tok-kw">let</span> pkg: view deb822_dpkg.Paragraph = doc.paragraphs[<span class="tok-num">0u64</span>]
+<span class="tok-kw">assert</span> pkg.get_case_insensitive(<span class="tok-str">&quot;package&quot;</span>) == .Some(<span class="tok-str">&quot;demo-tool&quot;</span>)
+
+<span class="tok-kw">if</span> pkg.get(<span class="tok-str">&quot;Depends&quot;</span>) is .Some(dep_val) {
+    <span class="tok-kw">let</span> rels: deb822_dpkg.Relations = deb822_dpkg.Relations.parse(dep_val)?
+    <span class="tok-kw">let</span> installed: deb822_dpkg.DebVersion = deb822_dpkg.DebVersion.parse(<span class="tok-str">&quot;2.36-9+deb12u4&quot;</span>)?
+    <span class="tok-kw">assert</span> rels.groups[<span class="tok-num">0u64</span>].alternatives[<span class="tok-num">0u64</span>].satisfied_by(<span class="tok-str">&quot;libc6&quot;</span>, installed)
+}
+
+<span class="tok-com">// Zero-allocation streaming scan over raw bytes:</span>
+<span class="tok-kw">let</span> summary: deb822_dpkg.Deb822Summary = deb822_dpkg.scan_deb822_summary(raw)?
+<span class="tok-kw">assert</span> summary.paragraph_count == <span class="tok-num">1u64</span>
+<span class="tok-kw">assert</span> summary.version_count == <span class="tok-num">1u64</span></code></pre></div>
+<h2 id="doc-parity-coverage-vs-upstream-crates">Parity &amp; Coverage vs Upstream Crates<a class="heading-anchor" href="#doc-parity-coverage-vs-upstream-crates" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th><code>debversion 0.5.7</code> / <code>deb822-lossless 0.5.21</code></th><th><code>deb822_dpkg</code> <code>v0.1.0</code></th></tr></thead><tbody><tr><td><code>dpkg</code> <code>[epoch:]upstream[-revision]</code> parsing &amp; validation</td><td>Regex-based (<code>lazy-regex</code>); <code>parse_lenient</code></td><td>Strict Policy §5.6.12 + <code>parse_version_view_lenient</code> (<code>0</code> allocs)</td></tr><tr><td>Exact <code>dpkg</code> <code>verrevcmp</code> (tilde, letters, arbitrary-length digits)</td><td><code>u64</code> fast path + <code>num-bigint</code> heap fallback</td><td>Zero-alloc arbitrary-length digit scan (<code>0</code> heap allocs)</td></tr><tr><td><code>is_native</code>, <code>canonicalize</code>, <code>bin_nmu</code>, <code>nmu</code></td><td>Yes</td><td>Yes</td></tr><tr><td>Deb822 multi-paragraph, comments <code>#</code>, continuations, <code> .</code></td><td>Lossless <code>rowan</code> CST (<code>deb822-lossless</code>) / lossy DOM (<code>deb822-fast</code>)</td><td>Zero-alloc SIMD streaming + owned DOM + canonical <code>Deb822Writer</code></td></tr><tr><td>Case-insensitive lookup (<code>get_case_insensitive</code> / <code>get_field</code>)</td><td>Yes</td><td>Yes (both zero-alloc streaming and owned DOM)</td></tr><tr><td>Folded &amp; multiline (<code>Description</code>) helpers</td><td><code>get_multiline</code> / <code>IndentPattern</code></td><td><code>get_folded</code>, <code>get_multiline</code>, <code>short_description</code>, <code>long_description</code></td></tr><tr><td>Package relations (<code>Depends</code>, <code>Build-Depends</code>, <code>[arch]</code>, <code>&lt;profile&gt;</code>)</td><td>Separate crate (<code>debian-control</code>)</td><td>Built-in (<code>Relations</code>, <code>VersionConstraint</code>, <code>ArchRestriction</code>, <code>BuildProfileGroup</code>)</td></tr><tr><td>Zero-alloc streaming (<code>@budget(max_heap_allocs: 0)</code>)</td><td>No (<code>rowan</code> GreenNode / <code>Vec</code> / <code>String</code>)</td><td>Yes (all views, iterators, <code>verrevcmp</code>, summary, FNV-1a fold, <code>write_into</code>)</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><code>deb822_dpkg</code> is intentionally <strong>sans-I/O</strong> (<code>caps: []</code>, <code>0 unsafe</code>): reading files from <code>/var/lib/dpkg/status</code>, decompressing <code>.xz</code>/<code>.gz</code> indices, and verifying OpenPGP clearsigned <code>InRelease</code> envelopes are left to the host application.</li><li>The owned DOM (<code>Deb822Document</code>) normalizes whitespace and drops comments on re-serialization via <code>Deb822Writer</code> (canonical lossy round-trip); whitespace- and comment-preserving CST editing (like <code>deb822-lossless</code>&#x27;s <code>rowan</code> tree) is outside <code>v0.1.0</code> scope.</li><li><code>Relation.arch_matches</code> checks exact architecture names and the <code>any</code> wildcard (full Debian <code>dpkg-architecture</code> wildcard tables such as <code>linux-any</code> vs <code>amd64</code> OS/CPU tuple expansion are left for a future release).</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>deb822-lossless</code> 0.5.21 + <code>debversion</code> 0.5.7 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>6891913954489505213</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 260 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 257-deb822-dpkg Benchmark Workload (Deb822 <code>Packages</code> Index Parsing &amp; <code>dpkg</code> Version Comparison)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.282 ms/call</td><td class="num">1.943 ms/call</td><td><strong>Blood 6.88× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">1888 KiB</td><td class="num">4756 KiB</td><td>-60%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">164.2 KiB</td><td class="num">1707.6 KiB</td><td>-90%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.2s</td><td class="num">12.9s</td><td>5.9× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.317 ms/call</td><td class="num">3.193 ms/call</td><td><strong>Blood 10.08× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">28.5 KiB / <strong>10.2 KiB</strong></td><td class="num">1060.4 KiB / 344.9 KiB</td><td>-97% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">20.8 KiB / <strong>9.0 KiB</strong></td><td class="num">831.3 KiB / 300.4 KiB</td><td>-97% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=50 executed=50 passed=50 failed=0 skipped=0 refused=0</code> (1.02s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 6.88× faster natively</strong> (<code>0.282 ms</code> vs <code>1.943 ms</code>) and <strong>Blood is 10.08× faster in WASM32</strong> (-97% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -90% native ELF, and -60% Peak RSS.</p></blockquote>
+<h2 id="doc-credits-license">Credits &amp; License<a class="heading-anchor" href="#doc-credits-license" aria-label="Link to section">#</a></h2>
+<p>Licensed under the <strong>Apache License, Version 2.0</strong> (see <a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/LICENSE" rel="noopener"><code>LICENSE</code></a>). See <a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/NOTICE.md" rel="noopener"><code>NOTICE.md</code></a> for upstream attribution (<code>jelmer/debversion-rs</code> and <code>jelmer/debian-parsers</code>).</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">8 Blood files, 4,449 LOC, 19 public functions, and 26 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 7 of 7 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="deb822.blood  pub struct field pub struct paragraph pub struct deb822document pub struct deb822writer"><summary><span class="mod-file">deb822.blood</span><span class="mod-meta mod-hide-sm">625 LOC</span><span class="mod-meta mod-hide-sm">4 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Field</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Paragraph</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Deb822Document</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Deb822Writer</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/deb822.blood" rel="noopener">View deb822.blood on GitHub</a></p></div></details><details class="module-row" data-search="error.blood pub fn ascii_lower(b: u8) -&gt; u8 pub fn eq_ignore_ascii_case_bytes(a: [u8], b: [u8]) -&gt; bool pub fn position_at(data: [u8], offset: u64) -&gt; position pub fn validate_utf8(data: [u8]) pub fn slice_to_str(slice: [u8]) -&gt; str pub struct span pub struct position pub enum versionerrorkind pub enum relationerrorkind pub enum deberror"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">308 LOC</span><span class="mod-meta mod-hide-sm">5 types</span><span class="mod-meta">5 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Span</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Position</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> VersionErrorKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> RelationErrorKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> DebError</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> ascii_lower(b: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">u8</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> eq_ignore_ascii_case_bytes(a: [<span class="tok-type">u8</span>], b: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> position_at(data: [<span class="tok-type">u8</span>], offset: <span class="tok-type">u64</span>) -&gt; Position</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> validate_utf8(data: [<span class="tok-type">u8</span>])</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> slice_to_str(slice: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="relations.blood pub fn parse_version_constraint_view( data: [u8], start: u64, end: u64, ) -&gt; versionconstraintview fails pub enum versionop pub struct versionconstraintview pub struct versionconstraint pub struct archrestriction pub struct buildprofileterm pub struct buildprofilegroup pub struct relation pub struct relationalternatives pub struct relations"><summary><span class="mod-file">relations.blood</span><span class="mod-meta mod-hide-sm">633 LOC</span><span class="mod-meta mod-hide-sm">9 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> VersionOp</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VersionConstraintView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> VersionConstraint</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArchRestriction</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> BuildProfileTerm</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> BuildProfileGroup</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Relation</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> RelationAlternatives</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Relations</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_version_constraint_view( data: [<span class="tok-type">u8</span>], start: <span class="tok-type">u64</span>, end: <span class="tok-type">u64</span>, ) -&gt; VersionConstraintView <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/relations.blood" rel="noopener">View relations.blood on GitHub</a></p></div></details><details class="module-row" data-search="stream.blood pub fn is_valid_field_name_byte(b: u8) -&gt; bool pub fn is_valid_initial_field_name_byte(b: u8) -&gt; bool pub fn scan_deb822_summary(data: [u8]) -&gt; deb822summary fails pub fn fold_deb822_stream_counted(data: [u8], h0: u64) -&gt; (u64, u64) fails pub fn fold_deb822_stream(data: [u8], h0: u64) -&gt; u64 fails pub struct paragraphspan pub struct fieldspan pub struct valuelineiter pub struct paragraphiter pub struct fielditer pub struct deb822summary"><summary><span class="mod-file">stream.blood</span><span class="mod-meta mod-hide-sm">817 LOC</span><span class="mod-meta mod-hide-sm">6 types</span><span class="mod-meta">5 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParagraphSpan</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FieldSpan</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ValueLineIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ParagraphIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> FieldIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Deb822Summary</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_valid_field_name_byte(b: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_valid_initial_field_name_byte(b: <span class="tok-type">u8</span>) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> scan_deb822_summary(data: [<span class="tok-type">u8</span>]) -&gt; Deb822Summary <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> fold_deb822_stream_counted(data: [<span class="tok-type">u8</span>], h0: <span class="tok-type">u64</span>) -&gt; (<span class="tok-type">u64</span>, <span class="tok-type">u64</span>) <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> fold_deb822_stream(data: [<span class="tok-type">u8</span>], h0: <span class="tok-type">u64</span>) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/stream.blood" rel="noopener">View stream.blood on GitHub</a></p></div></details><details class="module-row" data-search="version.blood pub fn verrevcmp_bytes(a: [u8], b: [u8]) -&gt; ordering pub fn is_native_package(v: debversionview) -&gt; bool pub fn format_version_into(v: debversionview, src: [u8], mut dst: [u8]) -&gt; u64 fails pub fn parse_version_view_span(data: [u8], span: span) -&gt; debversionview fails pub fn parse_version_view(data: [u8]) -&gt; debversionview fails pub fn parse_version_view_lenient(data: [u8]) -&gt; debversionview fails pub fn cmp_version_views( a: debversionview, a_buf: [u8], b: debversionview, b_buf: [u8], ) -&gt; ordering pub fn cmp_version_str(a: [u8], b: [u8]) -&gt; ordering fails pub struct debversionview pub struct debversion"><summary><span class="mod-file">version.blood</span><span class="mod-meta mod-hide-sm">722 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">8 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DebVersionView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DebVersion</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> verrevcmp_bytes(a: [<span class="tok-type">u8</span>], b: [<span class="tok-type">u8</span>]) -&gt; Ordering</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> is_native_package(v: DebVersionView) -&gt; <span class="tok-type">bool</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> format_version_into(v: DebVersionView, src: [<span class="tok-type">u8</span>], <span class="tok-kw">mut</span> dst: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u64</span> <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_version_view_span(data: [<span class="tok-type">u8</span>], span: Span) -&gt; DebVersionView <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_version_view(data: [<span class="tok-type">u8</span>]) -&gt; DebVersionView <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_version_view_lenient(data: [<span class="tok-type">u8</span>]) -&gt; DebVersionView <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> cmp_version_views( a: DebVersionView, a_buf: [<span class="tok-type">u8</span>], b: DebVersionView, b_buf: [<span class="tok-type">u8</span>], ) -&gt; Ordering</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> cmp_version_str(a: [<span class="tok-type">u8</span>], b: [<span class="tok-type">u8</span>]) -&gt; Ordering <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/version.blood" rel="noopener">View version.blood on GitHub</a></p></div></details><details class="module-row" data-search="deb822_stream_tests.blood test suite"><summary><span class="mod-file">deb822_stream_tests.blood</span><span class="mod-meta mod-hide-sm">749 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/deb822_stream_tests.blood" rel="noopener">View deb822_stream_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="version_relations_tests.blood test suite"><summary><span class="mod-file">version_relations_tests.blood</span><span class="mod-meta mod-hide-sm">595 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/deb822-dpkg/blob/main/version_relations_tests.blood" rel="noopener">View version_relations_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>deb822_dpkg</code> (<code>Blood-Libs/deb822-dpkg</code>) are documented here.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Spans, Positions &amp; Error Taxonomy (<code>error.blood</code>):</strong> <code>@derive(Copy, Eq, Show)</code> <code>Span</code>, 1-based <code>Position</code>, ASCII case-insensitive comparison helpers, <code>VersionErrorKind</code>, <code>RelationErrorKind</code>, and <code>DebError</code> (<code>InvalidUtf8</code>, <code>InvalidVersion</code>, <code>EpochOverflow</code>, <code>UnexpectedIndent</code>, <code>MissingColon</code>, <code>InvalidFieldName</code>, <code>EmptyContinuationLine</code>, <code>InvalidRelation</code>, <code>BufferTooSmall</code>) with lazy <code>position_at</code> diagnostics and <code>message()</code>.</li><li><strong>Zero-Alloc <code>dpkg</code> Version Engine (<code>version.blood</code>):</strong> Debian Policy §5.6.12 <code>DebVersionView</code> (<code>@derive(Copy)</code> with <code>epoch: Option&lt;u32&gt;</code>, <code>upstream: Span</code>, <code>revision: Option&lt;Span&gt;</code>), strict &amp; lenient parsers (<code>parse_version_view</code>, <code>parse_version_view_span</code>, <code>parse_version_view_lenient</code>), arbitrary-length zero-alloc <code>verrevcmp_bytes</code>, <code>cmp_version_views</code>, <code>cmp_version_str</code>, <code>is_native_package</code>, and <code>format_version_into</code> (all proven at <code>@budget(max_heap_allocs: 0)</code>), plus owned <code>DebVersion</code> with <code>canonicalize</code>, <code>is_bin_nmu</code> / <code>bin_nmu_count</code>, <code>is_nmu</code> / <code>nmu_count</code>, <code>eq_dpkg</code>, and <code>write_into</code>.</li><li><strong>Zero-Alloc SIMD Deb822 Streaming Scanner (<code>stream.blood</code>):</strong> Compact <code>@derive(Copy)</code> <code>ParagraphSpan</code>, <code>FieldSpan</code> (56 bytes), <code>ParagraphIter</code>, <code>FieldIter</code>, <code>ValueLineIter</code> (<code>next</code> matching <code>deb822-lossless</code> <code>Entry::value()</code> and <code>next_preserve_indent</code> for Policy §5.6.13 multiline descriptions), <code>ParagraphSpan.get_field</code>, <code>Deb822Summary</code>, <code>scan_deb822_summary</code>, <code>fold_deb822_stream</code>, and <code>fold_deb822_stream_counted</code> proven at <code>@budget(max_heap_allocs: 0)</code> using SIMD <code>std.bytes.find_byte</code> and <code>std.bytes.is_valid_utf8</code>.</li><li><strong>Owned Deb822 DOM &amp; Canonical Writer (<code>deb822.blood</code>):</strong> <code>Deb822Document</code>, <code>Paragraph</code>, <code>Field</code> (<code>folded_value</code>, <code>multiline_value</code>, <code>short_description</code>, <code>long_description</code>), <code>get_case_insensitive</code>, <code>get_all</code>, <code>get_folded</code>, <code>get_multiline</code>, <code>set_field</code>, <code>insert_field</code>, <code>remove_field</code>, <code>find_package</code>, <code>parse_version</code>, <code>Deb822Writer</code> (with configurable continuation indentation and automatic <code> .</code> blank-line encoding), <code>to_deb822</code>, <code>push_into</code>, and zero-alloc <code>write_into</code>.</li><li><strong>Package Relations Parser &amp; Evaluator (<code>relations.blood</code>):</strong> Full Debian Policy §7.1 parser for <code>Depends</code>, <code>Build-Depends</code>, <code>Provides</code>, <code>Breaks</code>, <code>Conflicts</code> with comma-separated groups, <code>|</code> alternatives, <code>:arch</code> qualifiers, <code>&lt;&lt;</code>/<code>&lt;=</code>/<code>=</code>/ <code>&gt;=</code>/<code>&gt;&gt;</code> version constraints evaluated via <code>dpkg</code> ordering (including zero-alloc <code>parse_version_constraint_view</code> / <code>VersionConstraintView.satisfied_by</code>), <code>[arch !arch]</code> architecture restrictions, <code>&lt;profile ...&gt;</code> DNF build profiles, debhelper <code>${...}</code> substvars, and canonical <code>to_str()</code> formatting.</li><li><strong>Verification Suite:</strong> 50 tests across <code>version_relations_tests.blood</code> and <code>deb822_stream_tests.blood</code> covering classic <code>dpkg</code> version chains, tilde/letter/ non-letter precedence, arbitrary-length 40-digit numbers, Policy §5.6.12 validation, <code>Packages</code>/<code>Sources</code>/<code>Release</code>/<code>.dsc</code>/<code>debian/control</code> parsing, embedded comments, <code> .</code> multiline descriptions, relations, 8 <code>@budget(max_heap_allocs: 0)</code> proofs, differential FNV-1a streaming-vs-owned verification, <code>std.Tape</code> total-order and writer round-trip properties, and arbitrary-byte zero-trap fuzzing.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Systems, Binaries &amp; Infra. Topics: blood, blood-lang, deb822, debian, dpkg, packaging, parser, wasm32, zero-alloc, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../rpm-package/"><div class="pkg-card-top"><span class="pkg-name">rpm-package</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux RPM v3/v4 binary package codec: 96B Lead, Signature/Immutable headers, file/dep/changelog iterators, rpmvercmp EVR/NEVRA &amp; RpmWriter</p></a><a class="pkg-card" href="../shell-words/"><div class="pkg-card-top"><span class="pkg-name">shell-words</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc POSIX shell &amp; Windows CommandLineToArgvW word splitting, quoting &amp; ANSI-C escaping with 1:1 shell-words and shlex parity</p></a><a class="pkg-card" href="../fstab-table/"><div class="pkg-card-top"><span class="pkg-name">fstab-table</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 FsSpec kinds, lossless editing, validator &amp; FstabWriter</p></a><a class="pkg-card" href="../fb2-ebook/"><div class="pkg-card-top"><span class="pkg-name">fb2-ebook</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">FictionBook 2.0/2.1 (.fb2) XML e-book codec: SIMD XML scanner, zero-alloc Fb2Stream, full DOM + Base64 binary decoder, TOC/plaintext extractor &amp; canonical Fb2Writer</p></a><a class="pkg-card" href="../oxc-parser/"><div class="pkg-card-top"><span class="pkg-name">oxc-parser</span><span class="pkg-ver">v0.2.1</span></div><p class="pkg-desc">JS (ES2024), TypeScript, and JSX/TSX lexer, arena AST parser, ESTree JSON &amp; printer</p></a><a class="pkg-card" href="../kdl/"><div class="pkg-card-top"><span class="pkg-name">kdl</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">KDL v2.0.0 &amp; v1.0.0 format-preserving parser, Int128 AST, serializer, autoformatter, and KQL query engine</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../logfmt-kv/"><span class="pager-dir">Previous package</span><span class="pager-name">logfmt-kv</span></a><a class="next" href="../ublox-ubx/"><span class="pager-dir">Next package</span><span class="pager-name">ublox-ubx</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: Apache-2.0.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>

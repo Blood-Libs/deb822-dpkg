@@ -1,0 +1,26 @@
+# deb822-dpkg (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep Debian RFC 822 (control/Packages/Sources) & dpkg version codec: zero-alloc DebVersionView/verrevcmp, SIMD ParagraphIter/FieldIter, Policy §7.1 relations & canonical writer
+
+- Version: v0.1.0
+- Package name: deb822_dpkg
+- Install: `blood pkg add github:Blood-Libs/deb822-dpkg@v0.1.0 --name deb822_dpkg`
+- License: Apache-2.0
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Systems, Binaries & Infra
+- Repository: https://github.com/Blood-Libs/deb822-dpkg
+- Docs: https://blood-libs.github.io/deb822-dpkg/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.282 ms vs Rust 1.943 ms (6.88x Rust/Blood)
+- WASM32: Blood 0.317 ms vs Rust 3.193 ms
+- Native ELF: Blood 164.2 KiB vs Rust 1707.6 KiB (-90%)
+- Peak RSS: Blood 1888 KiB vs Rust 4756 KiB (-60%)
+
+## Modules (5 source files, 4449 LOC, 19 pub fn)
+- `deb822.blood` (625 LOC, 0 pub fn, 4 pub types)
+- `error.blood` (308 LOC, 5 pub fn, 5 pub types)
+- `relations.blood` (633 LOC, 1 pub fn, 9 pub types)
+- `stream.blood` (817 LOC, 5 pub fn, 6 pub types)
+- `version.blood` (722 LOC, 8 pub fn, 2 pub types)

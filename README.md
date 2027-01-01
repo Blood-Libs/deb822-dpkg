@@ -1,8 +1,18 @@
 # `deb822_dpkg` — Pure Blood Zero-Alloc Deb822, `dpkg` Version & Relations Library
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/deb822-dpkg@v0.1.0 --name deb822_dpkg` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/deb822-dpkg/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/deb822-dpkg/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-apache2.svg" alt="Apache-2.0"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/deb822-dpkg@v0.1.0 --name deb822_dpkg`
+> **Docs & Benchmarks:** [blood-libs.github.io/deb822-dpkg/](https://blood-libs.github.io/deb822-dpkg/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Parsers, Queries & Languages
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.282 ms | 1.943 ms | **Blood 6.88× faster** |
+| WASM32 `Oz` gz | 9.0 KiB | 300.4 KiB | -97% |
+| Native ELF / RSS | 164.2 KiB / 1888 KiB | 1707.6 KiB / 4756 KiB | -90% ELF |
+| LLVM Tests | 50/50 passed (1.02s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Clean-room, sans-I/O, zero-allocation **Debian Deb822** (`Packages`, `Sources`,
 `Release`, `.dsc`, `debian/control`), **`dpkg` version** (`verrevcmp`), and
